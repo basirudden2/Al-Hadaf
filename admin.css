@@ -742,3 +742,7 @@ dialog.adlg.wide { width: min(900px, 100% - 24px); }
   .ck-item { grid-template-columns: 1fr; gap: 4px; padding: 14px; }
   .ck-dash { flex-wrap: wrap; } .ck-dash .ck-go { margin-left: 24px; }
 }
+
+/* Investments */
+.inv-contrib .field { margin-bottom: 8px; }
+@media print { .noprint, .head-tools { display: none !important; } }

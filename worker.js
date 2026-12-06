@@ -112,7 +112,50 @@ const SCHEMA = [
     lang TEXT DEFAULT 'en', created_at TEXT DEFAULT CURRENT_TIMESTAMP, notified_at TEXT DEFAULT '', UNIQUE(size_id, phone))`,
   `CREATE TABLE IF NOT EXISTS customer_notes (phone TEXT PRIMARY KEY, note TEXT DEFAULT '', tags TEXT DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
   `CREATE TABLE IF NOT EXISTS profiles (phone TEXT PRIMARY KEY, name TEXT DEFAULT '', address TEXT DEFAULT '', area TEXT DEFAULT 'inside', meas TEXT DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
-  `CREATE TABLE IF NOT EXISTS otps (phone TEXT PRIMARY KEY, code_hash TEXT NOT NULL, expires INTEGER NOT NULL, tries INTEGER DEFAULT 0, sent INTEGER DEFAULT 1, window_start INTEGER DEFAULT 0)`
+  `CREATE TABLE IF NOT EXISTS otps (phone TEXT PRIMARY KEY, code_hash TEXT NOT NULL, expires INTEGER NOT NULL, tries INTEGER DEFAULT 0, sent INTEGER DEFAULT 1, window_start INTEGER DEFAULT 0)`,
+  // Pooled investment batches: lots belong to a purchase pool, not to one investor.
+  // A pool can be funded by several investors plus the owners' own capital. This is a
+  // sub-ledger only; adding a lot never changes product_sizes.stock.
+  `CREATE TABLE IF NOT EXISTS investments (id INTEGER PRIMARY KEY AUTOINCREMENT, investor_name TEXT NOT NULL, phone TEXT DEFAULT '',
+    capital INTEGER NOT NULL DEFAULT 0, profit_pct REAL NOT NULL DEFAULT 0, loss_pct REAL NOT NULL DEFAULT 0,
+    start_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', note TEXT DEFAULT '', created_by TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
+  `CREATE TABLE IF NOT EXISTS funding_pools (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active', note TEXT DEFAULT '', created_by TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
+  `CREATE TABLE IF NOT EXISTS pool_contributions (id INTEGER PRIMARY KEY AUTOINCREMENT, pool_id INTEGER NOT NULL,
+    source_type TEXT NOT NULL DEFAULT 'investor', investment_id INTEGER, contributor_name TEXT NOT NULL,
+    amount INTEGER NOT NULL, contribution_date TEXT NOT NULL DEFAULT '', note TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
+  `CREATE INDEX IF NOT EXISTS idx_pool_contrib_pool ON pool_contributions(pool_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_pool_contrib_inv ON pool_contributions(investment_id)`,
+  `CREATE TABLE IF NOT EXISTS purchase_lots (id INTEGER PRIMARY KEY AUTOINCREMENT, pool_id INTEGER NOT NULL,
+    product_id INTEGER, product_code TEXT NOT NULL, size_id INTEGER, size_label TEXT NOT NULL, qty INTEGER NOT NULL,
+    unit_cost INTEGER NOT NULL, purchase_date TEXT NOT NULL, supplier TEXT DEFAULT '', note TEXT DEFAULT '', created_by TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
+  `CREATE INDEX IF NOT EXISTS idx_purchase_lots_size ON purchase_lots(size_id, purchase_date, id)`,
+  `CREATE INDEX IF NOT EXISTS idx_purchase_lots_pool ON purchase_lots(pool_id, purchase_date, id)`,
+  `CREATE TABLE IF NOT EXISTS lot_allocations (id INTEGER PRIMARY KEY AUTOINCREMENT, pool_id INTEGER NOT NULL, lot_id INTEGER NOT NULL,
+    order_id INTEGER NOT NULL, order_no TEXT DEFAULT '', line_index INTEGER NOT NULL, product_code TEXT DEFAULT '', size_id INTEGER,
+    size_label TEXT DEFAULT '', qty INTEGER NOT NULL, unit_cost INTEGER NOT NULL, order_status TEXT DEFAULT '', order_day TEXT DEFAULT '',
+    gross_revenue REAL NOT NULL DEFAULT 0, discount_allocated REAL NOT NULL DEFAULT 0, delivery_income REAL NOT NULL DEFAULT 0,
+    net_revenue REAL NOT NULL DEFAULT 0, courier_cost REAL NOT NULL DEFAULT 0, cod_fee REAL NOT NULL DEFAULT 0,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(lot_id, order_id, line_index))`,
+  `CREATE INDEX IF NOT EXISTS idx_lot_alloc_order ON lot_allocations(order_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_lot_alloc_pool ON lot_allocations(pool_id, order_day, id)`,
+  `CREATE TABLE IF NOT EXISTS pool_expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, pool_id INTEGER NOT NULL,
+    day TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'Direct expense', amount INTEGER NOT NULL, note TEXT DEFAULT '',
+    created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
+  `CREATE TABLE IF NOT EXISTS pool_settlements (id INTEGER PRIMARY KEY AUTOINCREMENT, pool_id INTEGER NOT NULL,
+    period_start TEXT NOT NULL DEFAULT '', period_end TEXT NOT NULL, pool_net REAL NOT NULL DEFAULT 0,
+    note TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
+  `CREATE TABLE IF NOT EXISTS pool_settlement_lines (id INTEGER PRIMARY KEY AUTOINCREMENT, settlement_id INTEGER NOT NULL, pool_id INTEGER NOT NULL,
+    contribution_id INTEGER, investment_id INTEGER, source_type TEXT NOT NULL, contributor_name TEXT NOT NULL,
+    contribution_amount INTEGER NOT NULL, attributable_net REAL NOT NULL DEFAULT 0, share_amount REAL NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS investment_payouts (id INTEGER PRIMARY KEY AUTOINCREMENT, investment_id INTEGER NOT NULL, pool_id INTEGER, settlement_id INTEGER,
+    day TEXT NOT NULL, amount INTEGER NOT NULL, account_id INTEGER, account_name TEXT DEFAULT '', note TEXT DEFAULT '',
+    created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP)`
 ];
 // পুরনো ডাটাবেসে নতুন কলাম যোগ (আগে থেকে থাকলে এরর হয়, সেটা উপেক্ষা করা হয়)
 const MIGRATIONS = [
@@ -293,7 +336,7 @@ const ROLES = {
 const AREAS = {
   sales: ['orders', 'courier', 'chats', 'abandoned', 'customers', 'customer', 'fraud', 'stock-alerts', 'sales', 'due'],
   catalog: ['products', 'categories', 'custom', 'fabrics', 'gallery', 'gallery-opts', 'upload', 'banners', 'reviews', 'coupons', 'sms', 'settings'],
-  money: ['stats', 'report', 'finance', 'expenses', 'acc', 'goals', 'summary', 'courier-report', 'courier-cost', 'backup', 'checkup'],
+  money: ['stats', 'report', 'finance', 'expenses', 'acc', 'investments', 'goals', 'summary', 'courier-report', 'courier-cost', 'backup', 'checkup'],
   people: ['users', 'audit']
 };
 function can(user, res, method) {
@@ -410,6 +453,7 @@ async function adminApi(req, env, path, m, url, ctx, user) {
   if (res === 'users') return usersApi(req, env, m, id, user);
   if (res === 'audit' && m === 'GET') return auditList(env, url);
   if (res === 'acc') return accApi(req, env, path.split('/').slice(1), m, url, user);
+  if (res === 'investments') return investmentsApi(req, env, path.split('/').slice(1), m, url, user);
   if (res === 'badges' && m === 'GET') return adminBadges(env);
   if (res === 'report' && m === 'GET') return json(await profitReport(env, url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('basis')));
   if (res === 'finance') {
@@ -528,6 +572,7 @@ async function adminApi(req, env, path, m, url, ctx, user) {
     const o = await env.DB.prepare('SELECT order_no, courier_cost FROM orders WHERE id = ?').bind(id).first();
     if (!o) return bad('Order not found.', 404);
     await env.DB.prepare('UPDATE orders SET courier_cost = ? WHERE id = ?').bind(v, id).run();
+    await syncInvestmentOrderSafe(env, id);
     await audit(env, user, 'EDIT', 'courier', o.order_no, `Courier cost ${o.courier_cost ?? 'default'} → ${v ?? 'default'}`);
     return json({ ok: true });
   }
@@ -700,8 +745,9 @@ async function createOrder(req, env, ctx) {
   const total = Math.max(0, subtotal + delivery - discount - bundleOff);
   const now = new Date(Date.now() + 6 * 3600e3); // Bangladesh time for the number
   const orderNo = 'AH' + now.toISOString().slice(2, 10).replace(/-/g, '') + String(Math.floor(Math.random() * 9000) + 1000);
-  await D.prepare(`INSERT INTO orders (order_no, name, phone, address, area, payment, trx, note, items, subtotal, delivery, total, lang, discount, coupon, bundle_off)
+  const createdOrder = await D.prepare(`INSERT INTO orders (order_no, name, phone, address, area, payment, trx, note, items, subtotal, delivery, total, lang, discount, coupon, bundle_off)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(orderNo, name, phone, address, area, payment, trx, note, JSON.stringify(lineItems), subtotal, delivery, total, lang, discount, couponCode, bundleOff).run();
+  await syncInvestmentOrderSafe(env, createdOrder.meta.last_row_id);
   await D.prepare("UPDATE abandoned SET status = 'recovered', updated_at = CURRENT_TIMESTAMP WHERE phone = ?").bind(phone.replace(/\D/g, '').slice(-11)).run();
   notify(env, ctx, `🛒 New order ${orderNo}\n${name}, ${phone}\n${lineItems.map(l => `• ${l.name} (${l.size}) ×${l.qty}`).join('\n')}${couponCode ? `\nCoupon ${couponCode}: -${discount}` : ''}\nTotal: BDT ${total} (${payment === 'bkash' ? 'bKash ' + trx : 'COD'})`);
   await orderSms(env, ctx, { order_no: orderNo, name, phone, total, lang }, 'new');
@@ -995,6 +1041,7 @@ async function updateOrder(req, env, id, ctx) {
   else if (o.status === 'delivered' && o.delivery_mode !== 'handover') await env.DB.prepare("DELETE FROM acc_entries WHERE order_no = ? AND source = 'order'").bind(o.order_no).run();
   // বাতিল বা ফেরত: এই বিক্রির সব টাকার এন্ট্রি মুছে যায় (টাকা ফেরত দেওয়া হয়েছে ধরে)
   if (b.status === 'cancelled') await env.DB.prepare("DELETE FROM acc_entries WHERE source = 'order' AND (order_no = ? OR ref = ?)").bind(o.order_no, o.order_no).run();
+  await syncInvestmentOrderSafe(env, id);
   return json({ ok: true });
 }
 
@@ -1010,6 +1057,7 @@ async function deleteOrder(env, id) {
   }
   if (o.coupon) ops.push(env.DB.prepare('UPDATE coupons SET used = MAX(0, used - 1) WHERE code = ?').bind(o.coupon));
   ops.push(env.DB.prepare("DELETE FROM acc_entries WHERE source = 'order' AND (order_no = (SELECT order_no FROM orders WHERE id = ?) OR ref = (SELECT order_no FROM orders WHERE id = ?))").bind(id, id));
+  ops.push(env.DB.prepare('DELETE FROM lot_allocations WHERE order_id = ?').bind(id));
   ops.push(env.DB.prepare('DELETE FROM orders WHERE id = ?').bind(id));
   await env.DB.batch(ops);
   return json({ ok: true });
@@ -1122,6 +1170,7 @@ async function steadfastStatus(env, id) {
       const full = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first();
       if (full && full.status === 'delivered') await postOrderSale(env, full);
     }
+    await syncInvestmentOrderSafe(env, id);
     return json({ ok: true, status: st });
   } catch (e) { if (e.user) return bad(e.message); throw e; }
 }
@@ -2271,6 +2320,525 @@ async function importEntries(req, env, user) {
 }
 
 
+// ================= Investment pools (pooled purchase batches) =================
+// Goods are bought from a mixed pool (investor money + owners' own capital), so a
+// purchase lot belongs to a funding pool. Pool profit/loss is first attributed by
+// funding %, then each investor's profit/loss % applies to their attributable part.
+// Example: 150k investor + 250k own = 400k pool; investor funding = 37.5%.
+// Pool net profit 40k -> attributable 15k -> 25% investor profit = 3,750.
+// Lots are a sub-ledger: they never change product_sizes.stock.
+const invDayOk = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
+const invRound = n => Math.round((Number(n) || 0) * 100) / 100;
+const invPct = v => { const n = Number(v); return Number.isFinite(n) && n >= 0 && n <= 100 ? Math.round(n * 100) / 100 : null; };
+function invAttribution(poolNet, contribution, poolTotal, profitPct, lossPct) {
+  const fundingPct = poolTotal > 0 ? contribution / poolTotal * 100 : 0;
+  const attributable = poolTotal > 0 ? poolNet * contribution / poolTotal : 0;
+  const investorShare = attributable >= 0 ? attributable * profitPct / 100 : attributable * lossPct / 100;
+  return { fundingPct: invRound(fundingPct), attributable: invRound(attributable), investorShare: invRound(investorShare) };
+}
+function invOrderMoney(order, line, allocQty, fin) {
+  const items = JSON.parse(order.items || '[]');
+  const grossAll = items.reduce((s, l) => s + (Number(l.price) || 0) * (Number(l.qty) || 0), 0);
+  const gross = (Number(line.price) || 0) * allocQty;
+  const share = grossAll > 0 ? gross / grossAll : 0;
+  const returned = order.status === 'cancelled' && order.cancel_type === 'returned';
+  const courier = invRound(courierCostOf(order, fin) * share);
+  if (returned) return { gross_revenue: 0, discount_allocated: 0, delivery_income: 0, net_revenue: 0, courier_cost: courier, cod_fee: 0 };
+  const discount = invRound(((order.discount || 0) + (order.bundle_off || 0)) * share);
+  const delivery = invRound((order.delivery || 0) * share);
+  const codBase = Math.max(0, (order.total || 0) - ((order.channel || 'website') !== 'website' ? order.paid_amount || 0 : 0));
+  const cod = order.payment === 'cod' && order.delivery_mode !== 'handover' && !order.paid
+    ? invRound(codBase * (fin.cod_fee_pct || 0) / 100 * share) : 0;
+  return { gross_revenue: invRound(gross), discount_allocated: discount, delivery_income: delivery,
+    net_revenue: invRound(gross - discount + delivery), courier_cost: courier, cod_fee: cod };
+}
+async function invAllocateOrder(env, order, lots, capacity, fin) {
+  const items = JSON.parse(order.items || '[]');
+  const returned = order.status === 'cancelled' && order.cancel_type === 'returned';
+  const ops = [];
+  items.forEach((line, lineIndex) => {
+    if (!line.sizeId || line.custom) return;
+    let need = Math.max(0, int(line.qty));
+    for (const lot of lots) {
+      if (need <= 0) break;
+      if (lot.size_id !== int(line.sizeId) || lot.purchase_date > order.day) continue;
+      const available = Math.max(0, capacity.get(lot.id) || 0);
+      const qty = Math.min(need, available);
+      if (qty <= 0) continue;
+      const money = invOrderMoney(order, line, qty, fin);
+      ops.push(env.DB.prepare(`INSERT INTO lot_allocations
+        (pool_id, lot_id, order_id, order_no, line_index, product_code, size_id, size_label, qty, unit_cost, order_status, order_day,
+         gross_revenue, discount_allocated, delivery_income, net_revenue, courier_cost, cod_fee)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .bind(lot.pool_id, lot.id, order.id, order.order_no, lineIndex, line.code || lot.product_code, lot.size_id, lot.size_label,
+          qty, lot.unit_cost, order.status, order.day, money.gross_revenue, money.discount_allocated, money.delivery_income,
+          money.net_revenue, money.courier_cost, money.cod_fee));
+      // A returned parcel goes back to stock, so it records courier loss but does not consume the lot.
+      if (!returned) capacity.set(lot.id, available - qty);
+      need -= qty;
+    }
+  });
+  if (ops.length) await env.DB.batch(ops);
+  return ops.length;
+}
+async function syncInvestmentOrder(env, orderId) {
+  const D = env.DB;
+  const order = await D.prepare("SELECT *, date(created_at, '+6 hours') AS day FROM orders WHERE id = ?").bind(orderId).first();
+  await D.prepare('DELETE FROM lot_allocations WHERE order_id = ?').bind(orderId).run();
+  if (!order || (order.status === 'cancelled' && order.cancel_type !== 'returned')) return 0;
+  const lots = (await D.prepare(`SELECT l.* FROM purchase_lots l JOIN funding_pools p ON p.id = l.pool_id
+    WHERE p.status != 'closed' AND l.purchase_date <= ? ORDER BY l.purchase_date, l.id`).bind(order.day).all()).results;
+  if (!lots.length) return 0;
+  const used = (await D.prepare(`SELECT a.lot_id, SUM(a.qty) AS qty FROM lot_allocations a JOIN orders o ON o.id = a.order_id
+    WHERE o.status != 'cancelled' GROUP BY a.lot_id`).all()).results;
+  const usedBy = Object.fromEntries(used.map(r => [r.lot_id, r.qty]));
+  const capacity = new Map(lots.map(l => [l.id, Math.max(0, l.qty - (usedBy[l.id] || 0))]));
+  return invAllocateOrder(env, order, lots, capacity, await getFinance(env));
+}
+async function syncInvestmentOrderSafe(env, orderId) {
+  try { if (orderId) await syncInvestmentOrder(env, orderId); }
+  catch (e) { console.error('investment allocation', e); }
+}
+async function rebuildInvestmentAllocations(env) {
+  const D = env.DB;
+  const pools = (await D.prepare("SELECT id FROM funding_pools WHERE status != 'closed'").all()).results;
+  if (!pools.length) return { orders: 0, allocations: 0 };
+  const poolIds = pools.map(p => p.id);
+  await D.prepare(`DELETE FROM lot_allocations WHERE pool_id IN (${poolIds.map(() => '?').join(',')})`).bind(...poolIds).run();
+  const lots = (await D.prepare(`SELECT l.* FROM purchase_lots l JOIN funding_pools p ON p.id = l.pool_id
+    WHERE p.status != 'closed' ORDER BY l.purchase_date, l.id`).all()).results;
+  if (!lots.length) return { orders: 0, allocations: 0 };
+  const from = lots[0].purchase_date;
+  const orders = (await D.prepare(`SELECT *, date(created_at, '+6 hours') AS day FROM orders
+    WHERE date(created_at, '+6 hours') >= ? AND (status != 'cancelled' OR cancel_type = 'returned')
+    ORDER BY created_at, id LIMIT 20000`).bind(from).all()).results;
+  const capacity = new Map(lots.map(l => [l.id, l.qty]));
+  const fin = await getFinance(env);
+  let allocations = 0;
+  for (const order of orders) allocations += await invAllocateOrder(env, order, lots, capacity, fin);
+  return { orders: orders.length, allocations };
+}
+async function investmentData(env) {
+  const D = env.DB;
+  const [investments, pools, contributions, lots, allocations, expenses, payouts, settlements, settlementLines, accounts, fin] = await Promise.all([
+    D.prepare('SELECT * FROM investments ORDER BY status, investor_name, id').all(),
+    D.prepare('SELECT * FROM funding_pools ORDER BY status, id DESC').all(),
+    D.prepare('SELECT * FROM pool_contributions ORDER BY pool_id, id').all(),
+    D.prepare('SELECT * FROM purchase_lots ORDER BY purchase_date, id').all(),
+    D.prepare(`SELECT a.*, o.status AS current_status, o.cancel_type, o.name AS customer_name
+      FROM lot_allocations a LEFT JOIN orders o ON o.id = a.order_id ORDER BY a.order_day, a.id`).all(),
+    D.prepare('SELECT * FROM pool_expenses ORDER BY day DESC, id DESC').all(),
+    D.prepare('SELECT * FROM investment_payouts ORDER BY day DESC, id DESC').all(),
+    D.prepare('SELECT * FROM pool_settlements ORDER BY period_end DESC, id DESC').all(),
+    D.prepare('SELECT * FROM pool_settlement_lines ORDER BY settlement_id, id').all(),
+    D.prepare('SELECT id, name, kind FROM acc_accounts WHERE active = 1 ORDER BY sort, id').all(),
+    getFinance(env)
+  ]);
+  const invById = Object.fromEntries(investments.results.map(i => [i.id, i]));
+  const allocByLot = {}, allocByPool = {};
+  for (const a of allocations.results) {
+    (allocByLot[a.lot_id] = allocByLot[a.lot_id] || []).push(a);
+    (allocByPool[a.pool_id] = allocByPool[a.pool_id] || []).push(a);
+  }
+  const poolSummaries = pools.results.map(pool => {
+    const contribs = contributions.results.filter(c => c.pool_id === pool.id).map(c => {
+      const inv = c.investment_id ? invById[c.investment_id] : null;
+      return { ...c, investor_name: inv ? inv.investor_name : c.contributor_name,
+        profit_pct: inv ? inv.profit_pct : null, loss_pct: inv ? inv.loss_pct : null, investment_status: inv ? inv.status : null };
+    });
+    const totalFunding = contribs.reduce((s, c) => s + c.amount, 0);
+    const poolLots = lots.results.filter(l => l.pool_id === pool.id).map(l => {
+      const allocs = allocByLot[l.id] || [];
+      const activeQty = allocs.filter(a => a.current_status && a.current_status !== 'cancelled').reduce((s, a) => s + a.qty, 0);
+      const deliveredQty = allocs.filter(a => a.current_status === 'delivered').reduce((s, a) => s + a.qty, 0);
+      const pendingQty = Math.max(0, activeQty - deliveredQty);
+      const remainingQty = Math.max(0, l.qty - activeQty);
+      return { ...l, total_cost: l.qty * l.unit_cost, allocated_qty: activeQty, delivered_qty: deliveredQty,
+        pending_qty: pendingQty, remaining_qty: remainingQty, unsold_cost: remainingQty * l.unit_cost };
+    });
+    const spentOnGoods = poolLots.reduce((s, l) => s + l.total_cost, 0);
+    const poolExpenses = expenses.results.filter(e => e.pool_id === pool.id);
+    const expensesTotal = poolExpenses.reduce((s, e) => s + e.amount, 0);
+    const allocs = allocByPool[pool.id] || [];
+    const delivered = allocs.filter(a => a.current_status === 'delivered');
+    const returned = allocs.filter(a => a.current_status === 'cancelled' && a.cancel_type === 'returned');
+    const pending = allocs.filter(a => a.current_status && !['delivered', 'cancelled'].includes(a.current_status));
+    const deliveredRevenue = delivered.reduce((s, a) => s + a.net_revenue, 0);
+    const deliveredGoodsCost = delivered.reduce((s, a) => s + a.qty * a.unit_cost, 0);
+    const courierCost = delivered.concat(returned).reduce((s, a) => s + a.courier_cost, 0);
+    const codFee = delivered.reduce((s, a) => s + a.cod_fee, 0);
+    const realizedNet = invRound(deliveredRevenue - deliveredGoodsCost - courierCost - codFee - expensesTotal);
+    const unsoldCost = poolLots.reduce((s, l) => s + l.unsold_cost, 0);
+    const unspent = totalFunding - spentOnGoods;
+    // Event-date attribution: money contributed later does not share earlier profit.
+    // Each delivered/returned allocation and direct expense is attributed only among
+    // contributions whose contribution_date is on/before that event date.
+    const events = [
+      ...delivered.map(a => ({ day: a.order_day, net: a.net_revenue - a.qty * a.unit_cost - a.courier_cost - a.cod_fee })),
+      ...returned.map(a => ({ day: a.order_day, net: -a.courier_cost })),
+      ...poolExpenses.map(e => ({ day: e.day, net: -e.amount }))
+    ];
+    const poolSettlements = settlements.results.filter(x => x.pool_id === pool.id)
+      .map(x => ({ ...x, lines: settlementLines.results.filter(l => l.settlement_id === x.id) }));
+    const lastSettlement = poolSettlements.length ? poolSettlements.map(x => x.period_end).sort().slice(-1)[0] : '';
+    const unsettledNet = invRound(events.filter(e => !lastSettlement || e.day > lastSettlement).reduce((sum, e) => sum + e.net, 0));
+    const enrichedContribs = contribs.map(c => {
+      let attributable = 0;
+      for (const e of events) {
+        const active = contribs.filter(x => !x.contribution_date || x.contribution_date <= e.day);
+        const activeTotal = active.reduce((sum, x) => sum + x.amount, 0);
+        if (activeTotal > 0 && active.some(x => x.id === c.id)) attributable += e.net * c.amount / activeTotal;
+      }
+      attributable = invRound(attributable);
+      const share = c.source_type === 'investor'
+        ? invRound(attributable >= 0 ? attributable * (c.profit_pct || 0) / 100 : attributable * (c.loss_pct || 0) / 100)
+        : attributable;
+      const settledShare = invRound(poolSettlements.flatMap(x => x.lines)
+        .filter(l => c.investment_id ? l.investment_id === c.investment_id : l.source_type === 'own' && l.contributor_name === c.contributor_name)
+        .reduce((sum, l) => sum + l.share_amount, 0));
+      const daysInPool = c.contribution_date ? Math.max(0, Math.round((Date.now() + 6 * 3600e3 - Date.parse(c.contribution_date + 'T00:00:00Z')) / 86400e3)) : 0;
+      return { ...c, funding_pct: totalFunding ? invRound(c.amount / totalFunding * 100) : 0,
+        attributable_net: attributable, share_amount: share, settled_share: settledShare,
+        unsettled_share: invRound(share - settledShare), days_in_pool: daysInPool, weighted_balance: c.amount * daysInPool };
+    });
+    return { ...pool, contributions: enrichedContribs, lots: poolLots, expenses: poolExpenses, settlements: poolSettlements,
+      allocations: allocs.map(a => ({ ...a, goods_cost: a.qty * a.unit_cost,
+        net: a.current_status === 'delivered' ? invRound(a.net_revenue - a.qty * a.unit_cost - a.courier_cost - a.cod_fee)
+          : a.current_status === 'cancelled' ? invRound(-a.courier_cost) : null })),
+      summary: { totalFunding, spentOnGoods, unspent, expensesTotal, unsoldCost,
+        capitalAtRisk: invRound(unspent + unsoldCost), deliveredQty: delivered.reduce((s, a) => s + a.qty, 0),
+        pendingQty: pending.reduce((s, a) => s + a.qty, 0), returnedQty: returned.reduce((s, a) => s + a.qty, 0),
+        deliveredRevenue: invRound(deliveredRevenue), deliveredGoodsCost, courierCost: invRound(courierCost),
+        codFee: invRound(codFee), realizedNet, lastSettlementDate: lastSettlement || null, unsettledNet, settledNet: invRound(poolSettlements.reduce((sum, x) => sum + x.pool_net, 0)) } };
+  });
+  const investmentSummaries = investments.results.map(inv => {
+    const poolParts = [];
+    let contributed = 0, attributable = 0, positiveShare = 0, lossBorne = 0, capitalAtRisk = 0;
+    for (const pool of poolSummaries) {
+      const c = pool.contributions.find(x => x.investment_id === inv.id);
+      if (!c) continue;
+      contributed += c.amount; attributable += c.attributable_net;
+      if (c.share_amount > 0) positiveShare += c.share_amount; else lossBorne += -c.share_amount;
+      capitalAtRisk += pool.summary.capitalAtRisk * (pool.summary.totalFunding ? c.amount / pool.summary.totalFunding : 0);
+      poolParts.push({ pool_id: pool.id, pool_name: pool.name, contribution: c.amount, funding_pct: c.funding_pct,
+        pool_net: pool.summary.realizedNet, attributable_net: c.attributable_net, share_amount: c.share_amount });
+    }
+    const invPayouts = payouts.results.filter(p => p.investment_id === inv.id);
+    const paidOut = invPayouts.reduce((s, p) => s + p.amount, 0);
+    return { ...inv, pools: poolParts, payouts: invPayouts,
+      summary: { capital: inv.capital, contributedToPools: contributed, unallocatedCapital: inv.capital - contributed,
+        attributableNet: invRound(attributable), profitShare: invRound(positiveShare), lossBorne: invRound(lossBorne),
+        netShare: invRound(positiveShare - lossBorne), paidOut, profitDue: Math.max(0, invRound(positiveShare - paidOut)),
+        overpaid: Math.max(0, invRound(paidOut - positiveShare)), capitalAfterLoss: invRound(inv.capital - lossBorne),
+        capitalAtRisk: invRound((inv.capital - contributed) + capitalAtRisk) } };
+  });
+  return { investments: investmentSummaries, pools: poolSummaries, accounts: accounts.results, finance: fin,
+    formula: 'Pool net = delivered net revenue (item price - discount/bundle/coupon share + delivery share) - lot cost - courier - COD fee - direct pool expenses. Returned parcels charge courier only. Then funding % attribution, then investor profit/loss %.' };
+}
+function invValidateInvestment(b, old) {
+  const name = str(b.investor_name ?? (old && old.investor_name), 100);
+  const capital = Math.round(Number(b.capital ?? (old && old.capital)) || 0);
+  const profitPct = invPct(b.profit_pct ?? (old && old.profit_pct));
+  const lossPct = invPct(b.loss_pct ?? (old && old.loss_pct));
+  const start = str(b.start_date ?? (old && old.start_date), 10);
+  const status = ['active', 'paused', 'closed'].includes(b.status ?? (old && old.status)) ? (b.status ?? old.status) : 'active';
+  if (name.length < 2) return { error: 'Write the investor name.' };
+  if (capital <= 0) return { error: 'Capital must be more than 0.' };
+  if (profitPct == null || lossPct == null) return { error: 'Profit and loss % must be between 0 and 100.' };
+  if (!invDayOk(start)) return { error: 'Choose the start date.' };
+  return { value: { investor_name: name, phone: str(b.phone ?? (old && old.phone), 30), capital,
+    profit_pct: profitPct, loss_pct: lossPct, start_date: start, status, note: str(b.note ?? (old && old.note), 1000) } };
+}
+async function invValidateContributions(env, rows, poolId) {
+  if (!Array.isArray(rows) || !rows.length) return { error: 'Add at least one funding contribution (investor or own capital).' };
+  const out = [], seenInvestors = new Set();
+  for (const r of rows.slice(0, 30)) {
+    const amount = Math.round(Number(r.amount) || 0);
+    if (amount <= 0) return { error: 'Every contribution amount must be more than 0.' };
+    if (r.source_type === 'own') {
+      const ownDate = str(r.contribution_date, 10) || new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
+      if (!invDayOk(ownDate)) return { error: 'Choose a valid contribution date.' };
+      out.push({ source_type: 'own', investment_id: null, contributor_name: str(r.contributor_name, 100) || 'Own capital', amount, contribution_date: ownDate, note: str(r.note, 300) });
+      continue;
+    }
+    const invId = int(r.investment_id);
+    if (!invId || seenInvestors.has(invId)) return { error: 'Choose each investor only once in a pool.' };
+    seenInvestors.add(invId);
+    const inv = await env.DB.prepare('SELECT * FROM investments WHERE id = ?').bind(invId).first();
+    if (!inv) return { error: 'An investor in this pool was not found.' };
+    const used = await env.DB.prepare(`SELECT COALESCE(SUM(amount),0) AS v FROM pool_contributions
+      WHERE investment_id = ? AND pool_id != ?`).bind(invId, poolId || 0).first();
+    if (used.v + amount > inv.capital) return { error: `${inv.investor_name} has ${inv.capital - used.v} unallocated capital left.` };
+    const cDate = str(r.contribution_date, 10) || inv.start_date;
+    if (!invDayOk(cDate) || cDate < inv.start_date) return { error: `${inv.investor_name} contribution date cannot be before the investment start date.` };
+    out.push({ source_type: 'investor', investment_id: invId, contributor_name: inv.investor_name, amount, contribution_date: cDate, note: str(r.note, 300) });
+  }
+  return { value: out, total: out.reduce((s, c) => s + c.amount, 0) };
+}
+async function investmentsApi(req, env, parts, m, url, user) {
+  const D = env.DB;
+  const body = m === 'GET' ? {} : await readJson(req) || {};
+  if (!parts.length) {
+    if (m === 'GET') return json(await investmentData(env));
+    if (m === 'POST') {
+      const v = invValidateInvestment(body);
+      if (v.error) return bad(v.error);
+      const r = await D.prepare(`INSERT INTO investments (investor_name, phone, capital, profit_pct, loss_pct, start_date, status, note, created_by)
+        VALUES (?,?,?,?,?,?,?,?,?)`).bind(v.value.investor_name, v.value.phone, v.value.capital, v.value.profit_pct, v.value.loss_pct,
+        v.value.start_date, v.value.status, v.value.note, user.name).run();
+      await audit(env, user, 'ADD', 'investments', r.meta.last_row_id, `${v.value.investor_name}, capital ${v.value.capital}, profit ${v.value.profit_pct}%, loss ${v.value.loss_pct}%`);
+      return json({ ok: true, id: r.meta.last_row_id });
+    }
+  }
+  if (parts[0] === 'sync' && m === 'POST') {
+    const r = await rebuildInvestmentAllocations(env);
+    await audit(env, user, 'EDIT', 'investments', 'sync', `Rebuilt allocations: ${r.allocations} allocations from ${r.orders} orders`);
+    return json({ ok: true, ...r });
+  }
+  if (parts[0] === 'pools') {
+    const poolId = int(parts[1]);
+    if (!parts[1] && m === 'POST') {
+      const name = str(body.name, 120);
+      if (name.length < 2) return bad('Write a pool / purchase batch name.');
+      const cv = await invValidateContributions(env, body.contributions, 0);
+      if (cv.error) return bad(cv.error);
+      const status = ['active', 'paused', 'closed'].includes(body.status) ? body.status : 'active';
+      const r = await D.prepare('INSERT INTO funding_pools (name, status, note, created_by) VALUES (?,?,?,?)')
+        .bind(name, status, str(body.note, 1000), user.name).run();
+      const id = r.meta.last_row_id;
+      await D.batch(cv.value.map(c => D.prepare(`INSERT INTO pool_contributions
+        (pool_id, source_type, investment_id, contributor_name, amount, contribution_date, note, created_by) VALUES (?,?,?,?,?,?,?,?)`)
+        .bind(id, c.source_type, c.investment_id, c.contributor_name, c.amount, c.contribution_date, c.note, user.name)));
+      await audit(env, user, 'ADD', 'investments', 'pool-' + id, `${name}, funding ${cv.total}`);
+      return json({ ok: true, id });
+    }
+    const pool = poolId ? await D.prepare('SELECT * FROM funding_pools WHERE id = ?').bind(poolId).first() : null;
+    if (!pool) return bad('Pool not found.', 404);
+    if (!parts[2]) {
+      if (m === 'GET') {
+        const data = await investmentData(env);
+        const found = data.pools.find(p => p.id === poolId);
+        return json({ pool: found, investments: data.investments, accounts: data.accounts, finance: data.finance, formula: data.formula });
+      }
+      if (m === 'PUT') {
+        const name = str(body.name ?? pool.name, 120);
+        if (name.length < 2) return bad('Write a pool / purchase batch name.');
+        const cv = await invValidateContributions(env, body.contributions, poolId);
+        if (cv.error) return bad(cv.error);
+        const settledCount = await D.prepare('SELECT COUNT(*) AS n FROM pool_settlements WHERE pool_id = ?').bind(poolId).first();
+        if (settledCount.n) {
+          const existing = (await D.prepare('SELECT source_type, investment_id, contributor_name, amount, contribution_date FROM pool_contributions WHERE pool_id = ? ORDER BY id').bind(poolId).all()).results;
+          const key = c => [c.source_type, c.investment_id || '', c.contributor_name, c.amount, c.contribution_date].join('|');
+          if (existing.map(key).sort().join(';') !== cv.value.map(key).sort().join(';'))
+            return bad('This pool has a settlement snapshot. Contributions cannot be changed; create a new pool for new money.');
+        }
+        const spent = await D.prepare('SELECT COALESCE(SUM(qty * unit_cost),0) AS v FROM purchase_lots WHERE pool_id = ?').bind(poolId).first();
+        if (cv.total < spent.v) return bad(`Pool funding cannot be less than goods already bought (${spent.v}).`);
+        const status = ['active', 'paused', 'closed'].includes(body.status) ? body.status : pool.status;
+        await D.batch([
+          D.prepare('UPDATE funding_pools SET name=?, status=?, note=?, updated_at=CURRENT_TIMESTAMP WHERE id=?')
+            .bind(name, status, str(body.note ?? pool.note, 1000), poolId),
+          D.prepare('DELETE FROM pool_contributions WHERE pool_id = ?').bind(poolId),
+          ...cv.value.map(c => D.prepare(`INSERT INTO pool_contributions
+            (pool_id, source_type, investment_id, contributor_name, amount, contribution_date, note, created_by) VALUES (?,?,?,?,?,?,?,?)`)
+            .bind(poolId, c.source_type, c.investment_id, c.contributor_name, c.amount, c.contribution_date, c.note, user.name))
+        ]);
+        await audit(env, user, 'EDIT', 'investments', 'pool-' + poolId, `${name}, funding ${cv.total}, status ${status}`);
+        return json({ ok: true });
+      }
+      if (m === 'DELETE') {
+        const used = await D.prepare(`SELECT (SELECT COUNT(*) FROM purchase_lots WHERE pool_id = ?) +
+          (SELECT COUNT(*) FROM pool_expenses WHERE pool_id = ?) + (SELECT COUNT(*) FROM lot_allocations WHERE pool_id = ?) AS n`).bind(poolId, poolId, poolId).first();
+        if (used.n) return bad('This pool has lots, expenses or allocations. Close it instead of deleting.');
+        await D.batch([D.prepare('DELETE FROM pool_contributions WHERE pool_id = ?').bind(poolId),
+          D.prepare('DELETE FROM funding_pools WHERE id = ?').bind(poolId)]);
+        await audit(env, user, 'DELETE', 'investments', 'pool-' + poolId, pool.name);
+        return json({ ok: true });
+      }
+    }
+    if (parts[2] === 'settle' && m === 'POST') {
+      const periodEnd = str(body.period_end, 10);
+      if (!invDayOk(periodEnd)) return bad('Choose the settlement period end date.');
+      const data = await investmentData(env);
+      const found = data.pools.find(x => x.id === poolId);
+      const last = found.summary.lastSettlementDate || '';
+      if (last && periodEnd <= last) return bad(`This pool is already settled up to ${last}.`);
+      // Recompute unsettled events up to periodEnd from current allocations/expenses.
+      const allocs = found.allocations.filter(a => a.order_day > last && a.order_day <= periodEnd);
+      const exps = found.expenses.filter(e => e.day > last && e.day <= periodEnd);
+      const events = [
+        ...allocs.filter(a => a.current_status === 'delivered').map(a => ({ day: a.order_day, net: a.net_revenue - a.qty * a.unit_cost - a.courier_cost - a.cod_fee })),
+        ...allocs.filter(a => a.current_status === 'cancelled' && a.cancel_type === 'returned').map(a => ({ day: a.order_day, net: -a.courier_cost })),
+        ...exps.map(e => ({ day: e.day, net: -e.amount }))
+      ];
+      const poolNet = invRound(events.reduce((sum, e) => sum + e.net, 0));
+      const r = await D.prepare('INSERT INTO pool_settlements (pool_id, period_start, period_end, pool_net, note, created_by) VALUES (?,?,?,?,?,?)')
+        .bind(poolId, last || '', periodEnd, poolNet, str(body.note, 500), user.name).run();
+      const sid = r.meta.last_row_id;
+      const lines = found.contributions.map(c => {
+        let attributable = 0;
+        for (const e of events) {
+          const active = found.contributions.filter(x => !x.contribution_date || x.contribution_date <= e.day);
+          const activeTotal = active.reduce((sum, x) => sum + x.amount, 0);
+          if (activeTotal > 0 && active.some(x => x.id === c.id)) attributable += e.net * c.amount / activeTotal;
+        }
+        attributable = invRound(attributable);
+        const share = c.source_type === 'investor'
+          ? invRound(attributable >= 0 ? attributable * (c.profit_pct || 0) / 100 : attributable * (c.loss_pct || 0) / 100)
+          : attributable;
+        return { c, attributable, share };
+      });
+      await D.batch(lines.map(({ c, attributable, share }) => D.prepare(`INSERT INTO pool_settlement_lines
+        (settlement_id, pool_id, contribution_id, investment_id, source_type, contributor_name, contribution_amount, attributable_net, share_amount)
+        VALUES (?,?,?,?,?,?,?,?,?)`).bind(sid, poolId, c.id, c.investment_id, c.source_type, c.contributor_name, c.amount, attributable, share)));
+      await audit(env, user, 'ADD', 'investments', 'pool-' + poolId, `Settlement to ${periodEnd}: pool net ${poolNet}`);
+      return json({ ok: true, id: sid, poolNet });
+    }
+    if (parts[2] === 'lots') {
+      const lotId = int(parts[3]);
+      if (m === 'DELETE' && lotId) {
+        const delivered = await D.prepare(`SELECT COUNT(*) AS n FROM lot_allocations a JOIN orders o ON o.id = a.order_id
+          WHERE a.lot_id = ? AND o.status = 'delivered'`).bind(lotId).first();
+        if (delivered.n) return bad('This lot has delivered sales. It cannot be deleted; edit quantity/cost carefully or close the pool.');
+        await D.batch([D.prepare('DELETE FROM lot_allocations WHERE lot_id = ?').bind(lotId),
+          D.prepare('DELETE FROM purchase_lots WHERE id = ? AND pool_id = ?').bind(lotId, poolId)]);
+        await audit(env, user, 'DELETE', 'investments', 'lot-' + lotId, `Pool ${pool.name}`);
+        return json({ ok: true });
+      }
+      if (m === 'POST' || (m === 'PUT' && lotId)) {
+        const old = lotId ? await D.prepare('SELECT * FROM purchase_lots WHERE id = ? AND pool_id = ?').bind(lotId, poolId).first() : null;
+        if (lotId && !old) return bad('Lot not found.', 404);
+        const sizeId = int(body.size_id ?? (old && old.size_id));
+        const size = await D.prepare(`SELECT s.id, s.label, s.stock, p.id AS product_id, p.code, p.name_en, p.color_en
+          FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE s.id = ?`).bind(sizeId).first();
+        if (!size) return bad('Choose a product code and size.');
+        if (old && sizeId !== old.size_id) {
+          const alloc = await D.prepare('SELECT COUNT(*) AS n FROM lot_allocations WHERE lot_id = ?').bind(lotId).first();
+          if (alloc.n) return bad('This lot already has allocations. Its product/size cannot be changed.');
+        }
+        const qty = Math.round(Number(body.qty ?? (old && old.qty)) || 0);
+        const unitCost = Math.round(Number(body.unit_cost ?? (old && old.unit_cost)) || 0);
+        const purchaseDate = str(body.purchase_date ?? (old && old.purchase_date), 10);
+        if (qty <= 0 || unitCost < 0 || !invDayOk(purchaseDate)) return bad('Enter quantity, unit cost and purchase date.');
+        const activeAlloc = old ? await D.prepare(`SELECT COALESCE(SUM(a.qty),0) AS v FROM lot_allocations a JOIN orders o ON o.id = a.order_id
+          WHERE a.lot_id = ? AND o.status != 'cancelled'`).bind(lotId).first() : { v: 0 };
+        if (qty < activeAlloc.v) return bad(`Quantity cannot be less than already allocated (${activeAlloc.v}).`);
+        const funding = await D.prepare('SELECT COALESCE(SUM(amount),0) AS v FROM pool_contributions WHERE pool_id = ?').bind(poolId).first();
+        const spentOther = await D.prepare('SELECT COALESCE(SUM(qty * unit_cost),0) AS v FROM purchase_lots WHERE pool_id = ? AND id != ?')
+          .bind(poolId, lotId || 0).first();
+        if (spentOther.v + qty * unitCost > funding.v)
+          return bad(`Lot cost exceeds pool funding. Remaining funding is ${funding.v - spentOther.v}.`);
+        // Opening-lot guard: lots for a size cannot exceed current stock plus eligible
+        // non-cancelled order quantity since the earliest lot purchase date. This lets
+        // goods already sold from the pool be entered, without claiming own stock twice.
+        const otherLots = (await D.prepare('SELECT * FROM purchase_lots WHERE size_id = ? AND id != ?').bind(sizeId, lotId || 0).all()).results;
+        const earliest = [purchaseDate, ...otherLots.map(l => l.purchase_date)].sort()[0];
+        const orders = (await D.prepare(`SELECT items FROM orders WHERE status != 'cancelled'
+          AND date(created_at, '+6 hours') >= ? LIMIT 20000`).bind(earliest).all()).results;
+        let eligibleQty = 0;
+        for (const o of orders) for (const l of JSON.parse(o.items || '[]')) if (int(l.sizeId) === sizeId) eligibleQty += int(l.qty);
+        const lotQtyOther = otherLots.reduce((s, l) => s + l.qty, 0);
+        const capacity = Math.max(0, size.stock) + eligibleQty;
+        if (lotQtyOther + qty > capacity)
+          return bad(`Too many lot pieces for ${size.code} ${size.label}. Current stock ${size.stock} + eligible orders ${eligibleQty} = ${capacity}; other lots already claim ${lotQtyOther}.`);
+        const vals = [size.product_id, size.code, size.id, size.label, qty, unitCost, purchaseDate,
+          str(body.supplier ?? (old && old.supplier), 120), str(body.note ?? (old && old.note), 500)];
+        let id = lotId;
+        if (old) await D.prepare(`UPDATE purchase_lots SET product_id=?, product_code=?, size_id=?, size_label=?, qty=?, unit_cost=?,
+          purchase_date=?, supplier=?, note=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(...vals, lotId).run();
+        else id = (await D.prepare(`INSERT INTO purchase_lots
+          (pool_id, product_id, product_code, size_id, size_label, qty, unit_cost, purchase_date, supplier, note, created_by)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(poolId, ...vals, user.name).run()).meta.last_row_id;
+        await audit(env, user, old ? 'EDIT' : 'ADD', 'investments', 'lot-' + id,
+          `${pool.name}: ${size.code} ${size.label} x${qty} @${unitCost}`);
+        return json({ ok: true, id, note: 'Lot saved. Use Sync allocations to allocate eligible orders.' });
+      }
+    }
+    if (parts[2] === 'expenses') {
+      const expId = int(parts[3]);
+      if (m === 'POST') {
+        const amount = Math.round(Number(body.amount) || 0), day = str(body.day, 10);
+        if (amount <= 0 || !invDayOk(day)) return bad('Enter expense amount and date.');
+        const r = await D.prepare('INSERT INTO pool_expenses (pool_id, day, category, amount, note, created_by) VALUES (?,?,?,?,?,?)')
+          .bind(poolId, day, str(body.category, 80) || 'Direct expense', amount, str(body.note, 500), user.name).run();
+        await audit(env, user, 'ADD', 'investments', 'pool-' + poolId, `Direct expense ${amount}: ${str(body.category, 80)}`);
+        return json({ ok: true, id: r.meta.last_row_id });
+      }
+      if (m === 'DELETE' && expId) {
+        await D.prepare('DELETE FROM pool_expenses WHERE id = ? AND pool_id = ?').bind(expId, poolId).run();
+        await audit(env, user, 'DELETE', 'investments', 'pool-' + poolId, `Deleted direct expense ${expId}`);
+        return json({ ok: true });
+      }
+    }
+    return bad('Not found.', 404);
+  }
+  const invId = int(parts[0]);
+  const inv = invId ? await D.prepare('SELECT * FROM investments WHERE id = ?').bind(invId).first() : null;
+  if (!inv) return bad('Investment not found.', 404);
+  if (!parts[1]) {
+    if (m === 'GET') {
+      const data = await investmentData(env);
+      return json({ investment: data.investments.find(i => i.id === invId), pools: data.pools, accounts: data.accounts, formula: data.formula });
+    }
+    if (m === 'PUT') {
+      const v = invValidateInvestment(body, inv);
+      if (v.error) return bad(v.error);
+      const contributed = await D.prepare('SELECT COALESCE(SUM(amount),0) AS v FROM pool_contributions WHERE investment_id = ?').bind(invId).first();
+      if (v.value.capital < contributed.v) return bad(`Capital cannot be less than already contributed to pools (${contributed.v}).`);
+      await D.prepare(`UPDATE investments SET investor_name=?, phone=?, capital=?, profit_pct=?, loss_pct=?, start_date=?, status=?, note=?,
+        updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(v.value.investor_name, v.value.phone, v.value.capital, v.value.profit_pct,
+        v.value.loss_pct, v.value.start_date, v.value.status, v.value.note, invId).run();
+      await audit(env, user, 'EDIT', 'investments', invId, `${v.value.investor_name}, capital ${v.value.capital}, profit ${v.value.profit_pct}%, loss ${v.value.loss_pct}%`);
+      return json({ ok: true });
+    }
+    if (m === 'DELETE') {
+      const used = await D.prepare(`SELECT (SELECT COUNT(*) FROM pool_contributions WHERE investment_id = ?) +
+        (SELECT COUNT(*) FROM investment_payouts WHERE investment_id = ?) AS n`).bind(invId, invId).first();
+      if (used.n) return bad('This investor is used in a pool or payout. Close the investment instead of deleting.');
+      await D.prepare('DELETE FROM investments WHERE id = ?').bind(invId).run();
+      await audit(env, user, 'DELETE', 'investments', invId, inv.investor_name);
+      return json({ ok: true });
+    }
+  }
+  if (parts[1] === 'payouts') {
+    const payId = int(parts[2]);
+    if (m === 'POST') {
+      const amount = Math.round(Number(body.amount) || 0), day = str(body.day, 10);
+      if (amount <= 0 || !invDayOk(day)) return bad('Enter payout amount and date.');
+      let account = null;
+      if (body.account_id) {
+        account = await D.prepare('SELECT id, name FROM acc_accounts WHERE id = ?').bind(int(body.account_id)).first();
+        if (!account) return bad('Choose a valid account.');
+      }
+      let poolId = null;
+      if (body.pool_id) {
+        const pool = await D.prepare('SELECT id FROM funding_pools WHERE id = ?').bind(int(body.pool_id)).first();
+        if (!pool) return bad('Choose a valid pool.');
+        poolId = pool.id;
+      }
+      let settlementId = null;
+      if (body.settlement_id) {
+        const st = await D.prepare('SELECT id, pool_id FROM pool_settlements WHERE id = ?').bind(int(body.settlement_id)).first();
+        if (!st) return bad('Choose a valid settlement.');
+        settlementId = st.id; poolId = poolId || st.pool_id;
+      }
+      const r = await D.prepare(`INSERT INTO investment_payouts
+        (investment_id, pool_id, settlement_id, day, amount, account_id, account_name, note, created_by) VALUES (?,?,?,?,?,?,?,?,?)`)
+        .bind(invId, poolId, settlementId, day, amount, account ? account.id : null, account ? account.name : str(body.account_name, 80),
+          str(body.note, 500), user.name).run();
+      await audit(env, user, 'ADD', 'investments', invId, `Payout ${amount} to ${inv.investor_name}`);
+      return json({ ok: true, id: r.meta.last_row_id,
+        note: 'Payout recorded in Investment only; it is not auto-posted to Cash book, to avoid double-counting profit.' });
+    }
+    if (m === 'DELETE' && payId) {
+      await D.prepare('DELETE FROM investment_payouts WHERE id = ? AND investment_id = ?').bind(payId, invId).run();
+      await audit(env, user, 'DELETE', 'investments', invId, `Deleted payout ${payId}`);
+      return json({ ok: true });
+    }
+  }
+  return bad('Not found.', 404);
+}
+
 // ================= v11: দোকানের বিক্রি, বাকি, সেলস রিপোর্ট =================
 const CHANNELS = { website: 'Website', shop: 'Shop', facebook: 'Facebook', whatsapp: 'WhatsApp', phone: 'Phone', other: 'Other' };
 const bdNow = () => new Date(Date.now() + 6 * 3600e3);
@@ -2350,9 +2918,10 @@ async function createSale(req, env, user, ctx) {
   const payment = paid >= total && payKinds.every(a => a.kind === 'bkash' || a.kind === 'nagad') && payKinds.length ? 'bkash' : 'cod';
   const created = `${day} ${bdNow().toISOString().slice(11, 19)}`;
   const createdUtc = new Date(Date.parse(created.replace(' ', 'T') + 'Z') - 6 * 3600e3).toISOString().slice(0, 19).replace('T', ' ');
-  await D.prepare(`INSERT INTO orders (order_no, created_at, name, phone, address, area, payment, trx, note, items, subtotal, delivery, total, status, lang, discount, channel, delivery_mode, paid_amount, sold_by, via_courier, courier_cost)
+  const createdSale = await D.prepare(`INSERT INTO orders (order_no, created_at, name, phone, address, area, payment, trx, note, items, subtotal, delivery, total, status, lang, discount, channel, delivery_mode, paid_amount, sold_by, via_courier, courier_cost)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'en',?,?,?,?,?,?,?)`).bind(orderNo, createdUtc, name, phone, str(b.address, 500), b.area === 'outside' ? 'outside' : 'inside', payment, str(b.trx, 40), str(b.note, 500),
     JSON.stringify(lines), subtotal, delivery, total, mode === 'handover' ? 'delivered' : 'confirmed', discount, channel, custDue ? 'handover' : 'courier', paid, str(b.sold_by, 60) || user.name, mode === 'courier' ? 1 : 0, courierCost).run();
+  await syncInvestmentOrderSafe(env, createdSale.meta.last_row_id);
   // পাওয়া টাকা হিসাবে জমা (লাভে দুবার গোনা হয় না, কারণ বিক্রি অর্ডার থেকেই গোনা হয়)
   const salesCat = await D.prepare("SELECT id FROM acc_categories WHERE type = 'in' AND kind = 'revenue' ORDER BY sort, id LIMIT 1").first();
   if (pays.length) await D.batch(pays.map(p => D.prepare(`INSERT INTO acc_entries (day, type, category_id, amount, account_id, person, ref, note, source, created_by) VALUES (?, 'in', ?, ?, ?, ?, ?, ?, 'order', ?)`)
@@ -2384,6 +2953,7 @@ async function collectDue(req, env, id, user) {
     D.prepare(`INSERT INTO acc_entries (day, type, category_id, amount, account_id, person, ref, note, source, created_by) VALUES (?, 'in', ?, ?, ?, ?, ?, ?, 'order', ?)`)
       .bind(day, salesCat ? salesCat.id : null, amount, acc.id, o.name || '', o.order_no, 'Due collected ' + o.order_no, user.name)
   ]);
+  await syncInvestmentOrderSafe(env, id);
   await audit(env, user, 'ADD', 'sales', o.order_no, `Due collected ${amount}, still due ${due - amount}`);
   return json({ ok: true, due: due - amount });
 }
@@ -2447,6 +3017,7 @@ async function editOrder(req, env, id, user) {
   // ডেলিভারির পর কুরিয়ারের পাওনার এন্ট্রিও নতুন মোট অনুযায়ী
   ops.push(D.prepare("UPDATE acc_entries SET amount = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE order_no = ? AND source = 'order'").bind(Math.max(0, total - (o.paid_amount || 0)), user.name, o.order_no));
   await D.batch(ops);
+  await syncInvestmentOrderSafe(env, id);
   await audit(env, user, 'EDIT', 'orders', o.order_no, `Before: ${old.map(l => `${l.name} ${l.size} ×${l.qty} @${l.price}`).join(', ')}; total ${o.total}  →  After: ${newItems.map(l => `${l.name} ${l.size} ×${l.qty} @${l.price}`).join(', ')}; total ${total}${paidNote}`);
   const fresh = await D.prepare('SELECT paid_amount FROM orders WHERE id = ?').bind(id).first();
   return json({ ok: true, total, due: Math.max(0, total - (fresh.paid_amount || 0)), refund: Math.max(0, (fresh.paid_amount || 0) - total) });
@@ -2648,7 +3219,8 @@ async function cogsByCount(env, from, to) {
 // ---------- ব্যাকআপ ----------
 async function buildBackup(env) {
   const D = env.DB, tables = ['orders', 'products', 'product_sizes', 'categories', 'settings', 'fabrics', 'gallery', 'banners', 'coupons', 'reviews', 'customer_notes',
-    'acc_accounts', 'acc_categories', 'acc_partners', 'acc_target_log', 'acc_entries', 'stock_counts', 'expenses', 'abandoned', 'profiles', 'stock_alerts', 'chats', 'messages'];
+    'acc_accounts', 'acc_categories', 'acc_partners', 'acc_target_log', 'acc_entries', 'stock_counts', 'expenses', 'abandoned', 'profiles', 'stock_alerts', 'chats', 'messages',
+    'investments', 'funding_pools', 'pool_contributions', 'purchase_lots', 'lot_allocations', 'pool_expenses', 'pool_settlements', 'pool_settlement_lines', 'investment_payouts'];
   const out = { app: 'Al Hadaf', made: new Date().toISOString(), tables: {} };
   for (const tb of tables) {
     try { out.tables[tb] = (await D.prepare(`SELECT * FROM ${tb}`).all()).results; } catch (e) { out.tables[tb] = []; }

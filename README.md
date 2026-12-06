@@ -2,6 +2,34 @@
 
 Cloudflare Worker + D1 + KV দিয়ে চলা জুব্বার অনলাইন শপ।
 
+## Investments (pooled purchase batches)
+
+Admin › **Investments** is for Mudaraba-style pooled funding. Goods are **not** assumed to be bought separately with one investor's money. A purchase pool/batch can contain several dated funding contributions: investor(s) plus the owners' own capital.
+
+### How to use
+
+1. Add each **Investor** with any capital amount, profit share %, loss share %, start date and status. Nothing is hardcoded to BDT 150,000; BDT 500,000, BDT 1,000,000 or any other amount works, and one investor can join several pools.
+2. Create a **Purchase pool** and add every contribution with its date, including **Own capital**. Funding % is calculated from the contribution amounts.
+3. Open the pool and add **purchase lots** by existing product code + size, quantity, unit cost and purchase date. Lots are a sub-ledger only: adding a lot never changes total `product_sizes` stock. Total lot cost cannot exceed pool funding, and lots for a size are checked against current stock plus eligible orders since purchase date so the same stock is not claimed twice across pools.
+4. Press **Sync allocations** after entering opening lots. Pending/delivered orders are allocated FIFO (oldest lot first) by product code/size. New orders, status changes, manual sales, order edits, due collection, courier-cost edits and Steadfast delivered updates also resync that order. Cancelled orders release allocations; returned parcels keep only courier-cost loss and do not consume lot stock.
+5. Record only **direct pool expenses** in the pool. Do not enter courier or COD fee again; those are allocated from orders automatically.
+6. Use **Settle period** to lock a period snapshot. Settled profit/loss is stored per contributor and later profit remains unsettled, so the same profit is not shared twice. Contributions in a settled pool are locked; create a new pool for new money.
+7. Record investor **payouts** from the investor statement, optionally linked to a pool/settlement. Payouts are kept in the investment ledger and are **not** auto-posted to Cash book, to avoid double-counting main profit. If account balances must move, record the cash movement manually in Accounts.
+
+### Formula
+
+Pool net = delivered net revenue (item price − discount/bundle/coupon share + delivery-income share) − lot unit cost − allocated courier cost − allocated COD fee − direct pool expenses. Returned parcels charge courier cost only.
+
+Each sale/expense event is attributed only among contributions dated on or before that event, so later money does not share earlier profit. Then the investor's profit % or loss % applies to their attributable part.
+
+Example: investor BDT 150,000 + own capital BDT 250,000 = BDT 400,000 pool. Investor funding is 37.5%. Pool net profit BDT 40,000 → attributable profit BDT 15,000 → at 25% profit share, investor profit is BDT 3,750. If the attributable part is a loss, the configured loss % (which may be 100%) applies to that attributable loss.
+
+Permissions: Super admin/Admin/Accountant can read and write; View only can read; Order staff has no access. Investment changes are written to the Activity log and included in backup.
+
+Local test (in-memory database only, no live DB/credentials): `node tests/investments.test.mjs`.
+
+---
+
 ## v14-এ নতুন যা এসেছে (Audit)
 
 - **Audit (নতুন পাতা, সাইডবারে Profit & loss-এর নিচে):** এক চাপে পুরো ব্যবসার হিসাব মিলিয়ে দেখে আর বলে দেয় কোথায় ভুল, কেন ভুল, কীভাবে ঠিক করবেন। প্রতিটি সমস্যার পাশে "Open order", "Open TX-…" বাটন, আর কিছু সমস্যায় এক চাপে ঠিক করার বাটন। ভুল তিন ভাগে: **Must fix** (হিসাব ভুল আসছে), **Check** (ভুল হতে পারে), **Notes** (জানার জন্য)।

@@ -89,7 +89,7 @@
   // কে লগইন করেছে আর কোন অংশ দেখতে পারবে
   let ME = { user: { name: '', role: 'super' }, perms: { read: [], write: [] } };
   const canRead = r => ME.perms.read.includes(r), canWrite = r => ME.perms.write.includes(r);
-  const TAB_PERM = { courier: 'courier-report', sales: 'sales', dashboard: 'stats', orders: 'orders', abandoned: 'abandoned', chats: 'chats', customers: 'customers', accounts: 'acc', reports: 'report',
+  const TAB_PERM = { courier: 'courier-report', sales: 'sales', dashboard: 'stats', orders: 'orders', abandoned: 'abandoned', chats: 'chats', customers: 'customers', accounts: 'acc', investments: 'investments', reports: 'report',
     products: 'products', custom: 'custom', gallery: 'gallery', categories: 'categories', banners: 'banners', coupons: 'coupons', reviews: 'reviews',
     settings: 'settings', team: 'users', activity: 'audit', checkup: 'checkup' };
   function applyPerms() {
@@ -166,7 +166,7 @@
       products: viewProducts, product: () => viewProductEdit(arg), custom: viewCustom, gallery: viewGallery,
       categories: viewCategories, settings: viewSettings, coupons: viewCoupons, reviews: viewReviews,
       abandoned: viewAbandoned, banners: viewBanners, reports: viewReports,
-      accounts: () => viewAccounts(arg || 'overview'), team: viewTeam, activity: viewActivity, sales: () => viewSales(arg), courier: viewCourier, checkup: viewCheckup
+      accounts: () => viewAccounts(arg || 'overview'), investments: viewInvestments, team: viewTeam, activity: viewActivity, sales: () => viewSales(arg), courier: viewCourier, checkup: viewCheckup
     };
     (views[tab] || viewDashboard)().catch(fail);
   }
@@ -177,6 +177,325 @@
     if (!a) return;
     orderFilter = a.dataset.st || ''; orderQuery = a.dataset.q || ''; orderCustom = a.hasAttribute('data-custom'); orderFrom = orderTo = '';
   });
+
+  // ================= INVESTMENTS (pooled purchase batches) =================
+  const invToday = () => new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
+  const invSigned = n => (Number(n) < 0 ? '−' : '') + money(Math.abs(Number(n) || 0));
+  const invStatus = s => `<span class="badge">${esc(s || 'active')}</span>`;
+  function invDlg(html) {
+    const dlg = $('#invDlg');
+    dlg.innerHTML = `<div class="adlg-body">${html}</div>`;
+    dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = () => dlg.close());
+    if (!dlg.open) dlg.showModal();
+    return dlg;
+  }
+  async function viewInvestments() {
+    const seg = location.hash.slice(1).split('/');
+    if (seg[1] === 'pool' && seg[2]) return viewInvestmentPool(Number(seg[2]));
+    if (seg[1] === 'investor' && seg[2]) return viewInvestmentInvestor(Number(seg[2]));
+    const d = await api('investments');
+    const write = canWrite('investments');
+    $('#main').innerHTML = `<div class="vroot">
+      <div class="page-head"><div><h1>Investments</h1><p class="muted">Pooled purchase batches. Goods are bought from mixed money, so each pool is funded by investor(s) + own capital. Pool profit/loss is first split by funding %, then the investor profit/loss % applies.</p></div>
+      <div class="head-tools noprint">${write ? '<button class="btn" id="invSync">Sync allocations</button><button class="btn" id="invNewInvestor">+ Investor</button><button class="btn primary" id="invNewPool">+ Purchase pool</button>' : ''}</div></div>
+      <section class="card"><h2>How the pooled calculation works</h2>
+        <p>Example: investor ${money(150000)} + own capital ${money(250000)} = ${money(400000)} pool. Investor funding = 37.5%.
+        If that pool makes ${money(40000)} net profit, investor-attributable profit is ${money(15000)}; at 25% profit share the investor gets <b>${money(3750)}</b>.
+        If the attributable part is a loss, the investor loss % (for example 100%) applies to that attributable loss.
+        Money contributed later does not share profit from before its contribution date.</p>
+        <p class="muted small">${esc(d.formula)} Lots are a sub-ledger only and never change total product stock. FIFO: oldest purchase lot is allocated first.</p></section>
+      <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Investors</h2></div>
+        ${d.investments.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Investor</th><th class="r">Capital</th><th class="r">In pools</th><th class="r">Unallocated</th><th>Terms</th><th class="r">Attributable net</th><th class="r">Profit due</th><th class="r">Loss borne</th><th></th></tr></thead><tbody>
+        ${d.investments.map(i => `<tr><td><b>${esc(i.investor_name)}</b><br><span class="muted small">${esc(i.phone || '')} · from ${esc(i.start_date)} ${invStatus(i.status)}</span></td>
+          <td class="r">${money(i.capital)}</td><td class="r">${money(i.summary.contributedToPools)}</td><td class="r">${money(i.summary.unallocatedCapital)}</td>
+          <td>Profit ${i.profit_pct}%<br>Loss ${i.loss_pct}%</td><td class="r">${invSigned(i.summary.attributableNet)}</td>
+          <td class="r"><b>${money(i.summary.profitDue)}</b></td><td class="r">${money(i.summary.lossBorne)}</td>
+          <td class="r"><a class="btn ghost sm" href="#investments/investor/${i.id}">Statement</a></td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="empty">No investor yet. Add an investor first, then create a purchase pool.</p>'}</section>
+      <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Purchase pools / batches</h2></div>
+        ${d.pools.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Pool</th><th>Funding</th><th class="r">Total funding</th><th class="r">Spent on goods</th><th class="r">Unspent</th><th class="r">Unsold stock</th><th class="r">Realized net</th><th class="r">Unsettled net</th><th></th></tr></thead><tbody>
+        ${d.pools.map(p => `<tr><td><b>${esc(p.name)}</b><br>${invStatus(p.status)} <span class="muted small">${esc(p.note || '')}</span></td>
+          <td>${p.contributions.map(c => `${esc(c.contributor_name)} ${money(c.amount)} (${c.funding_pct}%)`).join('<br>')}</td>
+          <td class="r">${money(p.summary.totalFunding)}</td><td class="r">${money(p.summary.spentOnGoods)}</td><td class="r">${money(p.summary.unspent)}</td>
+          <td class="r">${money(p.summary.unsoldCost)}</td><td class="r"><b>${invSigned(p.summary.realizedNet)}</b></td><td class="r">${invSigned(p.summary.unsettledNet)}</td>
+          <td class="r"><a class="btn ghost sm" href="#investments/pool/${p.id}">Open</a></td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="empty">No purchase pool yet.</p>'}</section>
+      <dialog class="adlg wide" id="invDlg"></dialog></div>`;
+    if (!write) return;
+    $('#invSync').onclick = async e => {
+      if (!confirm('Rebuild investment allocations from eligible orders? Closed pools are kept. This allocates pending/delivered orders to lots FIFO by purchase date.')) return;
+      e.target.disabled = true;
+      try { const r = await api('investments/sync', { method: 'POST', body: {} }); toast(`${r.allocations} allocations from ${r.orders} orders`); route(); }
+      catch (err) { e.target.disabled = false; fail(err); }
+    };
+    $('#invNewInvestor').onclick = () => invInvestorForm(null);
+    $('#invNewPool').onclick = () => invPoolForm(null, d.investments);
+  }
+  function invInvestorForm(inv) {
+    const dlg = invDlg(`<div class="adlg-head"><div><h2>${inv ? 'Edit investor' : 'New investor'}</h2><p class="muted">Capital can be any amount. It is allocated into one or more purchase pools later.</p></div><button class="btn ghost sm" data-x>Close</button></div>
+      <form id="invInvestorF"><div class="g2">
+      <label class="field"><span>Investor name</span><input name="investor_name" required value="${esc(inv ? inv.investor_name : '')}"></label>
+      <label class="field"><span>Phone</span><input name="phone" value="${esc(inv ? inv.phone : '')}"></label>
+      <label class="field"><span>Capital (BDT)</span><input name="capital" type="number" min="1" step="1" required value="${inv ? inv.capital : ''}"></label>
+      <label class="field"><span>Start date</span><input name="start_date" type="date" required value="${inv ? inv.start_date : invToday()}"></label>
+      <label class="field"><span>Profit share %</span><input name="profit_pct" type="number" min="0" max="100" step="0.01" required value="${inv ? inv.profit_pct : 25}"></label>
+      <label class="field"><span>Loss share %</span><input name="loss_pct" type="number" min="0" max="100" step="0.01" required value="${inv ? inv.loss_pct : 100}"></label>
+      <label class="field"><span>Status</span><select name="status">${['active', 'paused', 'closed'].map(s => `<option ${inv && inv.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label></div>
+      <label class="field"><span>Note</span><textarea name="note" rows="2">${esc(inv ? inv.note : '')}</textarea></label>
+      <div class="row-btns"><button class="btn primary" type="submit">Save investor</button>${inv ? '<button class="btn ghost" type="button" id="invDelInvestor">Delete</button>' : ''}</div></form>`);
+    $('#invInvestorF').onsubmit = async e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const body = Object.fromEntries(f.entries());
+      body.capital = Number(body.capital); body.profit_pct = Number(body.profit_pct); body.loss_pct = Number(body.loss_pct);
+      try {
+        if (inv) await api('investments/' + inv.id, { method: 'PUT', body });
+        else await api('investments', { method: 'POST', body });
+        dlg.close(); toast('Investor saved'); route();
+      } catch (err) { fail(err); }
+    };
+    const del = $('#invDelInvestor');
+    if (del) del.onclick = async () => {
+      if (!confirm('Delete this investor? Only possible if unused in pools/payouts.')) return;
+      try { await api('investments/' + inv.id, { method: 'DELETE' }); dlg.close(); location.hash = 'investments'; } catch (err) { fail(err); }
+    };
+  }
+  function invContributionRow(investments, c) {
+    c = c || { source_type: 'investor', amount: '', contribution_date: invToday(), contributor_name: 'Own capital' };
+    return `<div class="inv-contrib card" style="padding:14px;margin-bottom:10px"><div class="g3">
+      <label class="field"><span>Source</span><select data-k="source_type"><option value="investor" ${c.source_type === 'investor' ? 'selected' : ''}>Investor</option><option value="own" ${c.source_type === 'own' ? 'selected' : ''}>Own capital</option></select></label>
+      <label class="field"><span>Investor</span><select data-k="investment_id"><option value="">Choose investor</option>${investments.map(i => `<option value="${i.id}" ${c.investment_id === i.id ? 'selected' : ''}>${esc(i.investor_name)} — capital ${money(i.capital)}, unallocated ${money(i.summary.unallocatedCapital)}</option>`).join('')}</select></label>
+      <label class="field"><span>Own contributor name</span><input data-k="contributor_name" value="${esc(c.contributor_name || 'Own capital')}"></label>
+      <label class="field"><span>Amount (BDT)</span><input data-k="amount" type="number" min="1" step="1" required value="${c.amount || ''}"></label>
+      <label class="field"><span>Contribution date</span><input data-k="contribution_date" type="date" required value="${c.contribution_date || invToday()}"></label>
+      <label class="field"><span>Note</span><input data-k="note" value="${esc(c.note || '')}"></label></div>
+      <button type="button" class="btn ghost sm inv-remove-contrib">Remove</button></div>`;
+  }
+  function invPoolForm(pool, investments) {
+    const contribs = pool ? pool.contributions : [
+      { source_type: 'investor', amount: '', contribution_date: invToday() },
+      { source_type: 'own', contributor_name: 'Own capital', amount: '', contribution_date: invToday() }
+    ];
+    const dlg = invDlg(`<div class="adlg-head"><div><h2>${pool ? 'Edit purchase pool' : 'New purchase pool'}</h2><p class="muted">Add every funding source for this mixed purchase batch, including own capital. Funding % is calculated from these amounts.</p></div><button class="btn ghost sm" data-x>Close</button></div>
+      <form id="invPoolF"><div class="g2">
+      <label class="field"><span>Pool / batch name</span><input name="name" required value="${esc(pool ? pool.name : '')}" placeholder="e.g. December thobe purchase"></label>
+      <label class="field"><span>Status</span><select name="status">${['active', 'paused', 'closed'].map(s => `<option ${pool && pool.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label></div>
+      <label class="field"><span>Note</span><textarea name="note" rows="2">${esc(pool ? pool.note : '')}</textarea></label>
+      <h3>Funding contributions</h3><div id="invContribs">${contribs.map(c => invContributionRow(investments, c)).join('')}</div>
+      <div class="row-btns noprint"><button type="button" class="btn" id="invAddInvestorRow">+ Investor contribution</button><button type="button" class="btn" id="invAddOwnRow">+ Own capital</button></div>
+      <p class="muted small">After a settlement snapshot, contributions are locked. Create a new pool for new money so old profit is not shared twice.</p>
+      <div class="row-btns"><button class="btn primary" type="submit">Save pool</button>${pool ? '<button class="btn ghost" type="button" id="invDelPool">Delete pool</button>' : ''}</div></form>`);
+    const bindRemove = () => dlg.querySelectorAll('.inv-remove-contrib').forEach(b => b.onclick = () => b.closest('.inv-contrib').remove());
+    bindRemove();
+    $('#invAddInvestorRow').onclick = () => { $('#invContribs').insertAdjacentHTML('beforeend', invContributionRow(investments, { source_type: 'investor', contribution_date: invToday() })); bindRemove(); };
+    $('#invAddOwnRow').onclick = () => { $('#invContribs').insertAdjacentHTML('beforeend', invContributionRow(investments, { source_type: 'own', contributor_name: 'Own capital', contribution_date: invToday() })); bindRemove(); };
+    $('#invPoolF').onsubmit = async e => {
+      e.preventDefault();
+      const contributions = [...dlg.querySelectorAll('.inv-contrib')].map(row => {
+        const get = k => row.querySelector(`[data-k="${k}"]`).value;
+        return { source_type: get('source_type'), investment_id: get('investment_id') ? Number(get('investment_id')) : null,
+          contributor_name: get('contributor_name'), amount: Number(get('amount')), contribution_date: get('contribution_date'), note: get('note') };
+      });
+      const body = { name: e.target.name.value, status: e.target.status.value, note: e.target.note.value, contributions };
+      try {
+        const r = pool ? await api('investments/pools/' + pool.id, { method: 'PUT', body })
+          : await api('investments/pools', { method: 'POST', body });
+        dlg.close(); toast('Pool saved');
+        if (!pool && r.id) location.hash = 'investments/pool/' + r.id; else route();
+      } catch (err) { fail(err); }
+    };
+    const del = $('#invDelPool');
+    if (del) del.onclick = async () => {
+      if (!confirm('Delete this pool? Only possible if it has no lots, expenses or allocations.')) return;
+      try { await api('investments/pools/' + pool.id, { method: 'DELETE' }); dlg.close(); location.hash = 'investments'; } catch (err) { fail(err); }
+    };
+  }
+  async function viewInvestmentPool(id) {
+    const [d, productList] = await Promise.all([api('investments/pools/' + id), api('products').catch(() => [])]);
+    const p = d.pool, s = p.summary, write = canWrite('investments');
+    $('#main').innerHTML = `<div class="vroot">
+      <div class="page-head"><div><p><a href="#investments">← Investments</a></p><h1>${esc(p.name)}</h1><p class="muted">${invStatus(p.status)} ${esc(p.note || '')}</p></div>
+      <div class="head-tools noprint">${write ? '<button class="btn" id="invEditPool">Edit pool/funding</button><button class="btn" id="invSettle">Settle period</button>' : ''}<button class="btn primary" onclick="window.print()">Print statement</button></div></div>
+      <div class="kpis">
+        <div class="kpi"><span>Total funding</span><strong>${money(s.totalFunding)}</strong><small>${p.contributions.length} contribution(s)</small></div>
+        <div class="kpi"><span>Spent on goods</span><strong>${money(s.spentOnGoods)}</strong><small>Unspent ${money(s.unspent)}</small></div>
+        <div class="kpi"><span>Unsold stock at cost</span><strong>${money(s.unsoldCost)}</strong><small>Capital at risk ${money(s.capitalAtRisk)}</small></div>
+        <div class="kpi"><span>Realized net</span><strong class="${s.realizedNet < 0 ? 'neg' : ''}">${invSigned(s.realizedNet)}</strong><small>Unsettled ${invSigned(s.unsettledNet)}${s.lastSettlementDate ? ' · settled to ' + esc(s.lastSettlementDate) : ''}</small></div>
+      </div>
+      <section class="card stmt"><div class="stmt-head"><div><h2>Pool statement</h2><p class="muted">${esc(d.formula)}</p></div><p class="big">${invSigned(s.realizedNet)}</p></div>
+        <div class="tbl-scroll"><table class="tbl"><tbody>
+        <tr><td>Delivered net revenue (price − discount/bundle/coupon share + delivery share)</td><td class="r">${money(s.deliveredRevenue)}</td></tr>
+        <tr><td>Delivered lot cost (${s.deliveredQty} pcs)</td><td class="r">−${money(s.deliveredGoodsCost)}</td></tr>
+        <tr><td>Courier cost allocated (delivered + returned)</td><td class="r">−${money(s.courierCost)}</td></tr>
+        <tr><td>COD fee allocated</td><td class="r">−${money(s.codFee)}</td></tr>
+        <tr><td>Direct pool expenses</td><td class="r">−${money(s.expensesTotal)}</td></tr>
+        <tr><td><b>Realized pool net profit/loss</b></td><td class="r"><b>${invSigned(s.realizedNet)}</b></td></tr>
+        <tr><td>Pending allocated pieces (not profit yet)</td><td class="r">${s.pendingQty} pcs</td></tr>
+        <tr><td>Returned pieces (courier loss only)</td><td class="r">${s.returnedQty} pcs</td></tr>
+        </tbody></table></div>
+        <h3>Funding attribution</h3><div class="tbl-scroll"><table class="tbl"><thead><tr><th>Contributor</th><th>Date</th><th class="r">Contribution</th><th class="r">Funding %</th><th class="r">Attributable net</th><th>Terms</th><th class="r">Share</th><th class="r">Settled</th><th class="r">Unsettled</th></tr></thead><tbody>
+        ${p.contributions.map(c => `<tr><td><b>${esc(c.contributor_name)}</b><br><span class="muted small">${c.source_type === 'own' ? 'Own capital' : 'Investor'} · ${c.days_in_pool} days in pool</span></td><td>${esc(c.contribution_date)}</td>
+          <td class="r">${money(c.amount)}</td><td class="r">${c.funding_pct}%</td><td class="r">${invSigned(c.attributable_net)}</td>
+          <td>${c.source_type === 'investor' ? `Profit ${c.profit_pct}%<br>Loss ${c.loss_pct}%` : 'Own share'}</td>
+          <td class="r"><b>${invSigned(c.share_amount)}</b></td><td class="r">${invSigned(c.settled_share)}</td><td class="r">${invSigned(c.unsettled_share)}</td></tr>`).join('')}
+        </tbody></table></div></section>
+      <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Purchase lots by product code + size</h2>${write ? '<button class="btn primary sm noprint" id="invAddLot">+ Lot</button>' : ''}</div>
+        <p class="muted small" style="padding:0 18px">FIFO allocation. Adding a lot does not change total stock; it only marks part of stock as belonging to this pool.</p>
+        ${p.lots.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Product</th><th>Size</th><th>Purchase</th><th class="r">Qty</th><th class="r">Unit cost</th><th class="r">Total cost</th><th class="r">Delivered</th><th class="r">Pending</th><th class="r">Remaining</th><th></th></tr></thead><tbody>
+        ${p.lots.map(l => `<tr><td><b>${esc(l.product_code)}</b><br><span class="muted small">${esc(l.supplier || '')} ${esc(l.note || '')}</span></td><td>${esc(l.size_label)}</td><td>${esc(l.purchase_date)}</td>
+          <td class="r">${l.qty}</td><td class="r">${money(l.unit_cost)}</td><td class="r">${money(l.total_cost)}</td><td class="r">${l.delivered_qty}</td><td class="r">${l.pending_qty}</td><td class="r"><b>${l.remaining_qty}</b></td>
+          <td class="r noprint">${write ? `<button class="btn ghost sm" data-lot-edit="${l.id}">Edit</button> <button class="btn ghost sm" data-lot-del="${l.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="empty">No lot yet. Add product code/size lots bought from this pool.</p>'}</section>
+      <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Allocated sales</h2></div>
+        ${p.allocations.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Order</th><th>Product/size</th><th class="r">Qty</th><th class="r">Net revenue</th><th class="r">Lot cost</th><th class="r">Courier</th><th class="r">COD fee</th><th class="r">Net</th></tr></thead><tbody>
+        ${p.allocations.map(a => `<tr><td><b>${esc(a.order_no)}</b><br><span class="muted small">${esc(a.order_day)} · ${esc(a.current_status || a.order_status)}${a.cancel_type ? ' · ' + esc(a.cancel_type) : ''}</span></td>
+          <td>${esc(a.product_code)} ${esc(a.size_label)}</td><td class="r">${a.qty}</td><td class="r">${money(a.net_revenue)}</td><td class="r">${money(a.goods_cost)}</td>
+          <td class="r">${money(a.courier_cost)}</td><td class="r">${money(a.cod_fee)}</td><td class="r">${a.net == null ? '<span class="muted">pending</span>' : invSigned(a.net)}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="empty">No allocated order yet. Add lots, then use Sync allocations on the Investments page.</p>'}</section>
+      <div class="g2">
+      <section class="card"><div class="card-head"><h2>Direct pool expenses</h2>${write ? '<button class="btn primary sm noprint" id="invAddExpense">+ Expense</button>' : ''}</div>
+        <p class="muted small">Only direct expenses for this pool. Do not add courier/COD again; those are allocated from orders automatically.</p>
+        ${p.expenses.length ? `<div class="tbl-scroll"><table class="tbl"><tbody>${p.expenses.map(e => `<tr><td>${esc(e.day)}<br><b>${esc(e.category)}</b><br><span class="muted small">${esc(e.note || '')}</span></td><td class="r">${money(e.amount)}</td><td class="r noprint">${write ? `<button class="btn ghost sm" data-exp-del="${e.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No direct expense.</p>'}</section>
+      <section class="card"><h2>Settlement snapshots</h2><p class="muted small">A settled period is locked in a snapshot so the same profit is not shared twice. Later profit stays unsettled until the next settlement.</p>
+        ${p.settlements.length ? p.settlements.map(x => `<div class="card" style="padding:14px"><b>To ${esc(x.period_end)}</b> · pool net ${invSigned(x.pool_net)}<br><span class="muted small">${esc(x.note || '')}</span>
+          <div class="tbl-scroll"><table class="tbl"><tbody>${x.lines.map(l => `<tr><td>${esc(l.contributor_name)}</td><td class="r">Attributable ${invSigned(l.attributable_net)}</td><td class="r"><b>Share ${invSigned(l.share_amount)}</b></td></tr>`).join('')}</tbody></table></div></div>`).join('')
+        : '<p class="muted">No settlement yet.</p>'}</section></div>
+      <dialog class="adlg wide" id="invDlg"></dialog></div>`;
+    if (!write) return;
+    $('#invEditPool').onclick = () => invPoolForm(p, d.investments);
+    $('#invSettle').onclick = () => invSettleForm(p);
+    $('#invAddLot').onclick = () => invLotForm(p, null, productList);
+    $('#invAddExpense').onclick = () => invExpenseForm(p);
+    $('#main .vroot').addEventListener('click', async e => {
+      const edit = e.target.closest('[data-lot-edit]');
+      if (edit) return invLotForm(p, p.lots.find(l => l.id === Number(edit.dataset.lotEdit)), productList);
+      const delLot = e.target.closest('[data-lot-del]');
+      if (delLot && confirm('Delete this lot and its non-delivered allocations?')) {
+        try { await api(`investments/pools/${p.id}/lots/${delLot.dataset.lotDel}`, { method: 'DELETE' }); toast('Lot deleted'); route(); } catch (err) { fail(err); }
+      }
+      const delExp = e.target.closest('[data-exp-del]');
+      if (delExp && confirm('Delete this direct expense?')) {
+        try { await api(`investments/pools/${p.id}/expenses/${delExp.dataset.expDel}`, { method: 'DELETE' }); toast('Expense deleted'); route(); } catch (err) { fail(err); }
+      }
+    });
+  }
+  function invSettleForm(pool) {
+    const dlg = invDlg(`<div class="adlg-head"><div><h2>Settle period</h2><p class="muted">Creates a locked snapshot for unsettled profit/loss up to the chosen date.</p></div><button class="btn ghost sm" data-x>Close</button></div>
+      <form id="invSettleF"><label class="field"><span>Period end date</span><input name="period_end" type="date" required value="${invToday()}"></label>
+      <label class="field"><span>Note</span><input name="note"></label><button class="btn primary" type="submit">Create settlement snapshot</button></form>`);
+    $('#invSettleF').onsubmit = async e => {
+      e.preventDefault();
+      try {
+        const r = await api(`investments/pools/${pool.id}/settle`, { method: 'POST', body: { period_end: e.target.period_end.value, note: e.target.note.value } });
+        dlg.close(); toast('Settled pool net ' + invSigned(r.poolNet)); route();
+      } catch (err) { fail(err); }
+    };
+  }
+  function invLotForm(pool, lot, productList) {
+    const products = (productList || []).filter(p => p.sizes && p.sizes.length);
+    const selectedProduct = lot ? products.find(p => p.code === lot.product_code) : products[0];
+    const dlg = invDlg(`<div class="adlg-head"><div><h2>${lot ? 'Edit lot' : 'Add purchase lot'}</h2><p class="muted">Select the existing product code and size. This does not change total stock.</p></div><button class="btn ghost sm" data-x>Close</button></div>
+      <form id="invLotF"><div class="g2">
+      <label class="field"><span>Product code</span><select id="invLotProduct" required>${products.map(p => `<option value="${p.id}" ${selectedProduct && p.id === selectedProduct.id ? 'selected' : ''}>${esc(p.code)} — ${esc(p.name_en || p.name || '')} ${esc(p.color_en || p.color || '')}</option>`).join('')}</select></label>
+      <label class="field"><span>Size (current stock)</span><select name="size_id" id="invLotSize" required></select></label>
+      <label class="field"><span>Quantity</span><input name="qty" type="number" min="1" step="1" required value="${lot ? lot.qty : ''}"></label>
+      <label class="field"><span>Unit cost (BDT)</span><input name="unit_cost" type="number" min="0" step="1" required value="${lot ? lot.unit_cost : ''}"></label>
+      <label class="field"><span>Purchase date</span><input name="purchase_date" type="date" required value="${lot ? lot.purchase_date : invToday()}"></label>
+      <label class="field"><span>Supplier</span><input name="supplier" value="${esc(lot ? lot.supplier : '')}"></label></div>
+      <label class="field"><span>Note</span><input name="note" value="${esc(lot ? lot.note : '')}"></label>
+      <p class="muted small">For opening lots already in stock, quantity is checked against current stock + eligible orders since purchase date, across all pools.</p>
+      <button class="btn primary" type="submit">Save lot</button></form>`);
+    const drawSizes = () => {
+      const prod = products.find(p => p.id === Number($('#invLotProduct').value));
+      $('#invLotSize').innerHTML = prod ? prod.sizes.map(z => `<option value="${z.id}" ${lot && z.id === lot.size_id ? 'selected' : ''}>${esc(z.label)} — stock ${z.stock}</option>`).join('') : '';
+    };
+    $('#invLotProduct').onchange = drawSizes; drawSizes();
+    $('#invLotF').onsubmit = async e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const body = Object.fromEntries(f.entries());
+      body.size_id = Number(body.size_id); body.qty = Number(body.qty); body.unit_cost = Number(body.unit_cost);
+      try {
+        if (lot) await api(`investments/pools/${pool.id}/lots/${lot.id}`, { method: 'PUT', body });
+        else await api(`investments/pools/${pool.id}/lots`, { method: 'POST', body });
+        dlg.close(); toast('Lot saved. Sync allocations when ready.'); route();
+      } catch (err) { fail(err); }
+    };
+  }
+  function invExpenseForm(pool) {
+    const dlg = invDlg(`<div class="adlg-head"><div><h2>Direct pool expense</h2><p class="muted">Only expenses directly for this pool. Courier and COD fee are already allocated from orders.</p></div><button class="btn ghost sm" data-x>Close</button></div>
+      <form id="invExpenseF"><div class="g2">
+      <label class="field"><span>Date</span><input name="day" type="date" required value="${invToday()}"></label>
+      <label class="field"><span>Category</span><input name="category" required placeholder="e.g. Transport, packaging"></label>
+      <label class="field"><span>Amount (BDT)</span><input name="amount" type="number" min="1" step="1" required></label></div>
+      <label class="field"><span>Note</span><input name="note"></label><button class="btn primary" type="submit">Save expense</button></form>`);
+    $('#invExpenseF').onsubmit = async e => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target).entries()); body.amount = Number(body.amount);
+      try { await api(`investments/pools/${pool.id}/expenses`, { method: 'POST', body }); dlg.close(); toast('Expense saved'); route(); }
+      catch (err) { fail(err); }
+    };
+  }
+  async function viewInvestmentInvestor(id) {
+    const d = await api('investments/' + id);
+    const i = d.investment, s = i.summary, write = canWrite('investments');
+    $('#main').innerHTML = `<div class="vroot">
+      <div class="page-head"><div><p><a href="#investments">← Investments</a></p><h1>${esc(i.investor_name)}</h1>
+      <p class="muted">${esc(i.phone || '')} · from ${esc(i.start_date)} · profit ${i.profit_pct}% · loss ${i.loss_pct}% ${invStatus(i.status)}</p></div>
+      <div class="head-tools noprint">${write ? '<button class="btn" id="invEditInvestor">Edit investor</button><button class="btn" id="invAddPayout">+ Payout</button>' : ''}<button class="btn primary" onclick="window.print()">Print statement</button></div></div>
+      <div class="kpis">
+        <div class="kpi"><span>Capital</span><strong>${money(s.capital)}</strong><small>In pools ${money(s.contributedToPools)} · unallocated ${money(s.unallocatedCapital)}</small></div>
+        <div class="kpi"><span>Attributable net</span><strong class="${s.attributableNet < 0 ? 'neg' : ''}">${invSigned(s.attributableNet)}</strong><small>After funding % attribution</small></div>
+        <div class="kpi"><span>Profit due</span><strong>${money(s.profitDue)}</strong><small>Profit share ${money(s.profitShare)} − payouts ${money(s.paidOut)}${s.overpaid ? ' · overpaid ' + money(s.overpaid) : ''}</small></div>
+        <div class="kpi"><span>Capital after loss</span><strong>${money(s.capitalAfterLoss)}</strong><small>Loss borne ${money(s.lossBorne)} · capital at risk ${money(s.capitalAtRisk)}</small></div>
+      </div>
+      <section class="card stmt"><div class="stmt-head"><div><h2>Capital account statement</h2><p class="muted">${esc(d.formula)}</p></div><p class="big">${money(s.profitDue)} due</p></div>
+        <h3>Pool contributions and shares</h3>
+        ${i.pools.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Pool</th><th class="r">Contribution</th><th class="r">Funding %</th><th class="r">Pool net</th><th class="r">Attributable</th><th class="r">Investor share</th></tr></thead><tbody>
+        ${i.pools.map(p => `<tr><td><a href="#investments/pool/${p.pool_id}">${esc(p.pool_name)}</a></td><td class="r">${money(p.contribution)}</td><td class="r">${p.funding_pct}%</td>
+          <td class="r">${invSigned(p.pool_net)}</td><td class="r">${invSigned(p.attributable_net)}</td><td class="r"><b>${invSigned(p.share_amount)}</b></td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="muted">This investor has not contributed to a pool yet.</p>'}
+        <h3>Payout ledger</h3>
+        <p class="muted small">Payouts are recorded here only and are not auto-posted to Cash book, to prevent double-counting main profit. Record the cash movement manually in Accounts if you want account balances to move.</p>
+        ${i.payouts.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Date</th><th>Account</th><th>Note</th><th class="r">Amount</th><th></th></tr></thead><tbody>
+        ${i.payouts.map(p => `<tr><td>${esc(p.day)}</td><td>${esc(p.account_name || '—')}</td><td>${esc(p.note || '')}${p.settlement_id ? ' · settlement #' + p.settlement_id : ''}</td><td class="r">${money(p.amount)}</td>
+          <td class="r noprint">${write ? `<button class="btn ghost sm" data-pay-del="${p.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="muted">No payout recorded.</p>'}</section>
+      <dialog class="adlg wide" id="invDlg"></dialog></div>`;
+    if (!write) return;
+    $('#invEditInvestor').onclick = () => invInvestorForm(i);
+    $('#invAddPayout').onclick = () => invPayoutForm(i, d.pools, d.accounts);
+    $('#main .vroot').addEventListener('click', async e => {
+      const del = e.target.closest('[data-pay-del]');
+      if (del && confirm('Delete this payout record?')) {
+        try { await api(`investments/${i.id}/payouts/${del.dataset.payDel}`, { method: 'DELETE' }); toast('Payout deleted'); route(); } catch (err) { fail(err); }
+      }
+    });
+  }
+  function invPayoutForm(inv, pools, accounts) {
+    const myPools = pools.filter(p => p.contributions.some(c => c.investment_id === inv.id));
+    const settlements = myPools.flatMap(p => p.settlements.map(x => ({ ...x, pool_name: p.name })));
+    const dlg = invDlg(`<div class="adlg-head"><div><h2>Record payout</h2><p class="muted">Profit due now: ${money(inv.summary.profitDue)}. This ledger prevents paying the same profit twice.</p></div><button class="btn ghost sm" data-x>Close</button></div>
+      <form id="invPayoutF"><div class="g2">
+      <label class="field"><span>Date</span><input name="day" type="date" required value="${invToday()}"></label>
+      <label class="field"><span>Amount (BDT)</span><input name="amount" type="number" min="1" step="1" required></label>
+      <label class="field"><span>Pool (optional)</span><select name="pool_id"><option value="">Not linked</option>${myPools.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>Settlement (optional)</span><select name="settlement_id"><option value="">Not linked</option>${settlements.map(x => `<option value="${x.id}">${esc(x.pool_name)} to ${esc(x.period_end)}</option>`).join('')}</select></label>
+      <label class="field"><span>Account</span><select name="account_id"><option value="">Choose account</option>${accounts.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label></div>
+      <label class="field"><span>Note</span><input name="note"></label>
+      <p class="muted small">Not auto-posted to Cash book. Add the cash movement manually in Accounts if needed.</p>
+      <button class="btn primary" type="submit">Save payout</button></form>`);
+    $('#invPayoutF').onsubmit = async e => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      body.amount = Number(body.amount);
+      body.pool_id = body.pool_id ? Number(body.pool_id) : null;
+      body.settlement_id = body.settlement_id ? Number(body.settlement_id) : null;
+      body.account_id = body.account_id ? Number(body.account_id) : null;
+      try { await api(`investments/${inv.id}/payouts`, { method: 'POST', body }); dlg.close(); toast('Payout recorded'); route(); }
+      catch (err) { fail(err); }
+    };
+  }
 
   // ================= AUDIT =================
   // অর্ডার, Cash book, কুরিয়ার, স্টক আর সেটিংস মিলিয়ে দেখে কোথায় ভুল আছে বলে দেয়

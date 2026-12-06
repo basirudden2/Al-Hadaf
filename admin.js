@@ -194,6 +194,20 @@
     if (!dlg.open) dlg.showModal();
     return dlg;
   }
+  function invConfirm(message) {
+    return new Promise(resolve => {
+      const dlg = document.createElement('dialog');
+      dlg.className = 'adlg';
+      dlg.innerHTML = `<div class="adlg-body"><h2>Confirm</h2><p>${esc(message)}</p>
+        <div class="row-btns"><button class="btn primary" data-yes>Yes, continue</button><button class="btn ghost" data-no>Cancel</button></div></div>`;
+      document.body.appendChild(dlg);
+      const done = v => { dlg.close(); dlg.remove(); resolve(v); };
+      dlg.querySelector('[data-yes]').onclick = () => done(true);
+      dlg.querySelector('[data-no]').onclick = () => done(false);
+      dlg.addEventListener('cancel', e => { e.preventDefault(); done(false); });
+      dlg.showModal();
+    });
+  }
   async function viewInvestments() {
     const seg = location.hash.slice(1).split('/');
     if (seg[1] === 'pool' && seg[2]) return viewInvestmentPool(Number(seg[2]));
@@ -229,7 +243,7 @@
       <dialog class="adlg wide" id="invDlg"></dialog></div>`;
     if (!write) return;
     $('#invSync').onclick = async e => {
-      if (!confirm('Rebuild investment allocations from eligible orders? Closed pools are kept. This allocates pending/delivered orders to lots FIFO by purchase date.')) return;
+      if (!await invConfirm('Rebuild investment allocations from eligible orders? Closed pools are kept. This allocates pending/delivered orders to lots FIFO by purchase date.')) return;
       e.target.disabled = true;
       try { const r = await api('investments/sync', { method: 'POST', body: {} }); toast(`${r.allocations} allocations from ${r.orders} orders`); route(); }
       catch (err) { e.target.disabled = false; fail(err); }
@@ -264,7 +278,7 @@
     };
     const del = $('#invDelInvestor');
     if (del) del.onclick = async () => {
-      if (!confirm('Delete this investor? Only possible if unused in pools/payouts.')) return;
+      if (!await invConfirm('Delete this investor? Only possible if unused in pools/payouts.')) return;
       try { await api('investments/' + inv.id, { method: 'DELETE' }); dlg.close(); location.hash = 'investments'; } catch (err) { fail(err); }
     };
   }
@@ -332,7 +346,7 @@
     };
     const del = $('#invDelPool');
     if (del) del.onclick = async () => {
-      if (!confirm('Delete this pool? Only possible if it has no lots, expenses or allocations.')) return;
+      if (!await invConfirm('Delete this pool? Only possible if it has no lots, expenses or allocations.')) return;
       try { await api('investments/pools/' + pool.id, { method: 'DELETE' }); dlg.close(); location.hash = 'investments'; } catch (err) { fail(err); }
     };
   }
@@ -400,17 +414,17 @@
       const edit = e.target.closest('[data-lot-edit]');
       if (edit) return invLotForm(p, p.lots.find(l => l.id === Number(edit.dataset.lotEdit)), productList);
       const delLot = e.target.closest('[data-lot-del]');
-      if (delLot && confirm('Delete this lot and its non-delivered allocations?')) {
+      if (delLot && await invConfirm('Delete this lot and its non-delivered allocations?')) {
         try { await api(`investments/pools/${p.id}/lots/${delLot.dataset.lotDel}`, { method: 'DELETE' }); toast('Lot deleted'); route(); } catch (err) { fail(err); }
       }
       const editExp = e.target.closest('[data-exp-edit]');
       if (editExp) return invExpenseForm(p, d.accounts, p.expenses.find(x => x.id === Number(editExp.dataset.expEdit)));
       const delSettle = e.target.closest('[data-settle-del]');
-      if (delSettle && confirm('Delete this settlement snapshot? The period becomes unsettled again and pool contributions unlock. Payouts linked to it block deletion.')) {
+      if (delSettle && await invConfirm('Delete this settlement snapshot? The period becomes unsettled again and pool contributions unlock. Payouts linked to it block deletion.')) {
         try { await api(`investments/pools/${p.id}/settlements/${delSettle.dataset.settleDel}`, { method: 'DELETE' }); toast('Settlement snapshot deleted'); route(); } catch (err) { fail(err); }
       }
       const delExp = e.target.closest('[data-exp-del]');
-      if (delExp && confirm('Delete this direct expense?')) {
+      if (delExp && await invConfirm('Delete this direct expense?')) {
         try { await api(`investments/pools/${p.id}/expenses/${delExp.dataset.expDel}`, { method: 'DELETE' }); toast('Expense deleted'); route(); } catch (err) { fail(err); }
       }
     });
@@ -516,7 +530,7 @@
       const edit = e.target.closest('[data-pay-edit]');
       if (edit) return invPayoutForm(i, d.pools, d.accounts, i.payouts.find(p => p.id === Number(edit.dataset.payEdit)));
       const del = e.target.closest('[data-pay-del]');
-      if (del && confirm('Delete this payout record and its linked Cash book entry?')) {
+      if (del && await invConfirm('Delete this payout record and its linked Cash book entry?')) {
         try { await api(`investments/${i.id}/payouts/${del.dataset.payDel}`, { method: 'DELETE' }); toast('Payout deleted'); route(); } catch (err) { fail(err); }
       }
     });

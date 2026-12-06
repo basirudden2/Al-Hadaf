@@ -182,6 +182,11 @@
   const invToday = () => new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
   const invSigned = n => (Number(n) < 0 ? '−' : '') + money(Math.abs(Number(n) || 0));
   const invStatus = s => `<span class="badge">${esc(s || 'active')}</span>`;
+  const invAccountOptions = (accounts, selected) => (accounts || []).map(a =>
+    `<option value="${a.id}" ${Number(selected) === a.id || (!selected && a.kind === 'cash') ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
+  const invPostStatus = r => r && r.acc_entry_id
+    ? `<span class="badge">Posted to ${esc(r.posted_account_name || r.account_name || 'Accounts')} · TX-${r.acc_entry_id}</span>`
+    : '<span class="muted small">Not posted to Accounts</span>';
   function invDlg(html) {
     const dlg = $('#invDlg');
     dlg.innerHTML = `<div class="adlg-body">${html}</div>`;
@@ -203,7 +208,8 @@
         If that pool makes ${money(40000)} net profit, investor-attributable profit is ${money(15000)}; at 25% profit share the investor gets <b>${money(3750)}</b>.
         If the attributable part is a loss, the investor loss % (for example 100%) applies to that attributable loss.
         Money contributed later does not share profit from before its contribution date.</p>
-        <p class="muted small">${esc(d.formula)} Lots are a sub-ledger only and never change total product stock. FIFO: oldest purchase lot is allocated first.</p></section>
+        <p class="muted small">${esc(d.formula)} Lots are a sub-ledger only and never change total product stock. FIFO: oldest purchase lot is allocated first.</p>
+        <p class="muted small"><b>Accounts/Cash book:</b> investor contributions post as <b>Investment capital</b> joma by default, so the taka increases the chosen account balance but is not revenue/profit. Own capital does <b>not</b> post by default (already in account / do not post again) — turn it on only if new own money enters. Payouts post as khoroch by default. Editing or deleting here updates/deletes the linked Cash book entry; do not enter the same money again manually in Accounts.</p></section>
       <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Investors</h2></div>
         ${d.investments.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Investor</th><th class="r">Capital</th><th class="r">In pools</th><th class="r">Unallocated</th><th>Terms</th><th class="r">Attributable net</th><th class="r">Profit due</th><th class="r">Loss borne</th><th></th></tr></thead><tbody>
         ${d.investments.map(i => `<tr><td><b>${esc(i.investor_name)}</b><br><span class="muted small">${esc(i.phone || '')} · from ${esc(i.start_date)} ${invStatus(i.status)}</span></td>
@@ -229,7 +235,7 @@
       catch (err) { e.target.disabled = false; fail(err); }
     };
     $('#invNewInvestor').onclick = () => invInvestorForm(null);
-    $('#invNewPool').onclick = () => invPoolForm(null, d.investments);
+    $('#invNewPool').onclick = () => invPoolForm(null, d.investments, d.accounts);
   }
   function invInvestorForm(inv) {
     const dlg = invDlg(`<div class="adlg-head"><div><h2>${inv ? 'Edit investor' : 'New investor'}</h2><p class="muted">Capital can be any amount. It is allocated into one or more purchase pools later.</p></div><button class="btn ghost sm" data-x>Close</button></div>
@@ -260,18 +266,23 @@
       try { await api('investments/' + inv.id, { method: 'DELETE' }); dlg.close(); location.hash = 'investments'; } catch (err) { fail(err); }
     };
   }
-  function invContributionRow(investments, c) {
+  function invContributionRow(investments, accounts, c) {
     c = c || { source_type: 'investor', amount: '', contribution_date: invToday(), contributor_name: 'Own capital' };
-    return `<div class="inv-contrib card" style="padding:14px;margin-bottom:10px"><div class="g3">
+    const post = c.post_to_account != null ? !!Number(c.post_to_account) : c.source_type !== 'own';
+    return `<div class="inv-contrib card" data-id="${c.id || ''}" style="padding:14px;margin-bottom:10px"><div class="g3">
       <label class="field"><span>Source</span><select data-k="source_type"><option value="investor" ${c.source_type === 'investor' ? 'selected' : ''}>Investor</option><option value="own" ${c.source_type === 'own' ? 'selected' : ''}>Own capital</option></select></label>
       <label class="field"><span>Investor</span><select data-k="investment_id"><option value="">Choose investor</option>${investments.map(i => `<option value="${i.id}" ${c.investment_id === i.id ? 'selected' : ''}>${esc(i.investor_name)} — capital ${money(i.capital)}, unallocated ${money(i.summary.unallocatedCapital)}</option>`).join('')}</select></label>
       <label class="field"><span>Own contributor name</span><input data-k="contributor_name" value="${esc(c.contributor_name || 'Own capital')}"></label>
       <label class="field"><span>Amount (BDT)</span><input data-k="amount" type="number" min="1" step="1" required value="${c.amount || ''}"></label>
       <label class="field"><span>Contribution date</span><input data-k="contribution_date" type="date" required value="${c.contribution_date || invToday()}"></label>
-      <label class="field"><span>Note</span><input data-k="note" value="${esc(c.note || '')}"></label></div>
+      <label class="field"><span>Note</span><input data-k="note" value="${esc(c.note || '')}"></label>
+      <label class="field"><span>Account (taka joma hobe)</span><select data-k="account_id">${invAccountOptions(accounts, c.account_id)}</select></label>
+      <label class="field"><span>Accounts posting</span><span><input type="checkbox" data-k="post_to_account" ${post ? 'checked' : ''}> Post to account/Cash book</span>
+      <small class="muted">Investor money: keep ON. Own capital: already in account / do not post again — keep OFF unless new own money enters.</small></label>
+      <label class="field"><span>Status</span><span>${invPostStatus(c)}</span></label></div>
       <button type="button" class="btn ghost sm inv-remove-contrib">Remove</button></div>`;
   }
-  function invPoolForm(pool, investments) {
+  function invPoolForm(pool, investments, accounts) {
     const contribs = pool ? pool.contributions : [
       { source_type: 'investor', amount: '', contribution_date: invToday() },
       { source_type: 'own', contributor_name: 'Own capital', amount: '', contribution_date: invToday() }
@@ -281,20 +292,29 @@
       <label class="field"><span>Pool / batch name</span><input name="name" required value="${esc(pool ? pool.name : '')}" placeholder="e.g. December thobe purchase"></label>
       <label class="field"><span>Status</span><select name="status">${['active', 'paused', 'closed'].map(s => `<option ${pool && pool.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label></div>
       <label class="field"><span>Note</span><textarea name="note" rows="2">${esc(pool ? pool.note : '')}</textarea></label>
-      <h3>Funding contributions</h3><div id="invContribs">${contribs.map(c => invContributionRow(investments, c)).join('')}</div>
+      <h3>Funding contributions</h3><div id="invContribs">${contribs.map(c => invContributionRow(investments, accounts, c)).join('')}</div>
       <div class="row-btns noprint"><button type="button" class="btn" id="invAddInvestorRow">+ Investor contribution</button><button type="button" class="btn" id="invAddOwnRow">+ Own capital</button></div>
       <p class="muted small">After a settlement snapshot, contributions are locked. Create a new pool for new money so old profit is not shared twice.</p>
       <div class="row-btns"><button class="btn primary" type="submit">Save pool</button>${pool ? '<button class="btn ghost" type="button" id="invDelPool">Delete pool</button>' : ''}</div></form>`);
-    const bindRemove = () => dlg.querySelectorAll('.inv-remove-contrib').forEach(b => b.onclick = () => b.closest('.inv-contrib').remove());
+    const bindRemove = () => {
+      dlg.querySelectorAll('.inv-remove-contrib').forEach(b => b.onclick = () => b.closest('.inv-contrib').remove());
+      dlg.querySelectorAll('.inv-contrib [data-k="source_type"]').forEach(sel => sel.onchange = () => {
+        const row = sel.closest('.inv-contrib');
+        if (!row.dataset.id) row.querySelector('[data-k="post_to_account"]').checked = sel.value !== 'own';
+      });
+    };
     bindRemove();
-    $('#invAddInvestorRow').onclick = () => { $('#invContribs').insertAdjacentHTML('beforeend', invContributionRow(investments, { source_type: 'investor', contribution_date: invToday() })); bindRemove(); };
-    $('#invAddOwnRow').onclick = () => { $('#invContribs').insertAdjacentHTML('beforeend', invContributionRow(investments, { source_type: 'own', contributor_name: 'Own capital', contribution_date: invToday() })); bindRemove(); };
+    $('#invAddInvestorRow').onclick = () => { $('#invContribs').insertAdjacentHTML('beforeend', invContributionRow(investments, accounts, { source_type: 'investor', contribution_date: invToday() })); bindRemove(); };
+    $('#invAddOwnRow').onclick = () => { $('#invContribs').insertAdjacentHTML('beforeend', invContributionRow(investments, accounts, { source_type: 'own', contributor_name: 'Own capital', contribution_date: invToday() })); bindRemove(); };
     $('#invPoolF').onsubmit = async e => {
       e.preventDefault();
       const contributions = [...dlg.querySelectorAll('.inv-contrib')].map(row => {
         const get = k => row.querySelector(`[data-k="${k}"]`).value;
-        return { source_type: get('source_type'), investment_id: get('investment_id') ? Number(get('investment_id')) : null,
-          contributor_name: get('contributor_name'), amount: Number(get('amount')), contribution_date: get('contribution_date'), note: get('note') };
+        return { id: row.dataset.id ? Number(row.dataset.id) : null,
+          source_type: get('source_type'), investment_id: get('investment_id') ? Number(get('investment_id')) : null,
+          contributor_name: get('contributor_name'), amount: Number(get('amount')), contribution_date: get('contribution_date'), note: get('note'),
+          account_id: get('account_id') ? Number(get('account_id')) : null,
+          post_to_account: row.querySelector('[data-k="post_to_account"]').checked };
       });
       const body = { name: e.target.name.value, status: e.target.status.value, note: e.target.note.value, contributions };
       try {
@@ -334,7 +354,7 @@
         <tr><td>Returned pieces (courier loss only)</td><td class="r">${s.returnedQty} pcs</td></tr>
         </tbody></table></div>
         <h3>Funding attribution</h3><div class="tbl-scroll"><table class="tbl"><thead><tr><th>Contributor</th><th>Date</th><th class="r">Contribution</th><th class="r">Funding %</th><th class="r">Attributable net</th><th>Terms</th><th class="r">Share</th><th class="r">Settled</th><th class="r">Unsettled</th></tr></thead><tbody>
-        ${p.contributions.map(c => `<tr><td><b>${esc(c.contributor_name)}</b><br><span class="muted small">${c.source_type === 'own' ? 'Own capital' : 'Investor'} · ${c.days_in_pool} days in pool</span></td><td>${esc(c.contribution_date)}</td>
+        ${p.contributions.map(c => `<tr><td><b>${esc(c.contributor_name)}</b><br><span class="muted small">${c.source_type === 'own' ? 'Own capital' : 'Investor'} · ${c.days_in_pool} days in pool</span><br>${invPostStatus(c)}</td><td>${esc(c.contribution_date)}</td>
           <td class="r">${money(c.amount)}</td><td class="r">${c.funding_pct}%</td><td class="r">${invSigned(c.attributable_net)}</td>
           <td>${c.source_type === 'investor' ? `Profit ${c.profit_pct}%<br>Loss ${c.loss_pct}%` : 'Own share'}</td>
           <td class="r"><b>${invSigned(c.share_amount)}</b></td><td class="r">${invSigned(c.settled_share)}</td><td class="r">${invSigned(c.unsettled_share)}</td></tr>`).join('')}
@@ -355,17 +375,17 @@
       <div class="g2">
       <section class="card"><div class="card-head"><h2>Direct pool expenses</h2>${write ? '<button class="btn primary sm noprint" id="invAddExpense">+ Expense</button>' : ''}</div>
         <p class="muted small">Only direct expenses for this pool. Do not add courier/COD again; those are allocated from orders automatically.</p>
-        ${p.expenses.length ? `<div class="tbl-scroll"><table class="tbl"><tbody>${p.expenses.map(e => `<tr><td>${esc(e.day)}<br><b>${esc(e.category)}</b><br><span class="muted small">${esc(e.note || '')}</span></td><td class="r">${money(e.amount)}</td><td class="r noprint">${write ? `<button class="btn ghost sm" data-exp-del="${e.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No direct expense.</p>'}</section>
+        ${p.expenses.length ? `<div class="tbl-scroll"><table class="tbl"><tbody>${p.expenses.map(e => `<tr><td>${esc(e.day)}<br><b>${esc(e.category)}</b><br><span class="muted small">${esc(e.note || '')}</span><br>${invPostStatus(e)}</td><td class="r">${money(e.amount)}</td><td class="r noprint">${write ? `<button class="btn ghost sm" data-exp-del="${e.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No direct expense.</p>'}</section>
       <section class="card"><h2>Settlement snapshots</h2><p class="muted small">A settled period is locked in a snapshot so the same profit is not shared twice. Later profit stays unsettled until the next settlement.</p>
         ${p.settlements.length ? p.settlements.map(x => `<div class="card" style="padding:14px"><b>To ${esc(x.period_end)}</b> · pool net ${invSigned(x.pool_net)}<br><span class="muted small">${esc(x.note || '')}</span>
           <div class="tbl-scroll"><table class="tbl"><tbody>${x.lines.map(l => `<tr><td>${esc(l.contributor_name)}</td><td class="r">Attributable ${invSigned(l.attributable_net)}</td><td class="r"><b>Share ${invSigned(l.share_amount)}</b></td></tr>`).join('')}</tbody></table></div></div>`).join('')
         : '<p class="muted">No settlement yet.</p>'}</section></div>
       <dialog class="adlg wide" id="invDlg"></dialog></div>`;
     if (!write) return;
-    $('#invEditPool').onclick = () => invPoolForm(p, d.investments);
+    $('#invEditPool').onclick = () => invPoolForm(p, d.investments, d.accounts);
     $('#invSettle').onclick = () => invSettleForm(p);
     $('#invAddLot').onclick = () => invLotForm(p, null, productList);
-    $('#invAddExpense').onclick = () => invExpenseForm(p);
+    $('#invAddExpense').onclick = () => invExpenseForm(p, d.accounts);
     $('#main .vroot').addEventListener('click', async e => {
       const edit = e.target.closest('[data-lot-edit]');
       if (edit) return invLotForm(p, p.lots.find(l => l.id === Number(edit.dataset.lotEdit)), productList);
@@ -422,16 +442,21 @@
       } catch (err) { fail(err); }
     };
   }
-  function invExpenseForm(pool) {
+  function invExpenseForm(pool, accounts) {
     const dlg = invDlg(`<div class="adlg-head"><div><h2>Direct pool expense</h2><p class="muted">Only expenses directly for this pool. Courier and COD fee are already allocated from orders.</p></div><button class="btn ghost sm" data-x>Close</button></div>
       <form id="invExpenseF"><div class="g2">
       <label class="field"><span>Date</span><input name="day" type="date" required value="${invToday()}"></label>
       <label class="field"><span>Category</span><input name="category" required placeholder="e.g. Transport, packaging"></label>
-      <label class="field"><span>Amount (BDT)</span><input name="amount" type="number" min="1" step="1" required></label></div>
+      <label class="field"><span>Amount (BDT)</span><input name="amount" type="number" min="1" step="1" required></label>
+      <label class="field"><span>Paid from account</span><select name="account_id">${invAccountOptions(accounts)}</select></label></div>
+      <label class="field"><span>Accounts posting</span><span><input type="checkbox" name="post_to_account" checked> Post to account/Cash book</span>
+      <small class="muted">Keep ON so the khoroch leaves the account. Turn OFF only if this expense is already entered in Accounts — do not enter it twice.</small></label>
       <label class="field"><span>Note</span><input name="note"></label><button class="btn primary" type="submit">Save expense</button></form>`);
     $('#invExpenseF').onsubmit = async e => {
       e.preventDefault();
       const body = Object.fromEntries(new FormData(e.target).entries()); body.amount = Number(body.amount);
+      body.account_id = body.account_id ? Number(body.account_id) : null;
+      body.post_to_account = e.target.post_to_account.checked;
       try { await api(`investments/pools/${pool.id}/expenses`, { method: 'POST', body }); dlg.close(); toast('Expense saved'); route(); }
       catch (err) { fail(err); }
     };
@@ -452,13 +477,13 @@
       <section class="card stmt"><div class="stmt-head"><div><h2>Capital account statement</h2><p class="muted">${esc(d.formula)}</p></div><p class="big">${money(s.profitDue)} due</p></div>
         <h3>Pool contributions and shares</h3>
         ${i.pools.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Pool</th><th class="r">Contribution</th><th class="r">Funding %</th><th class="r">Pool net</th><th class="r">Attributable</th><th class="r">Investor share</th></tr></thead><tbody>
-        ${i.pools.map(p => `<tr><td><a href="#investments/pool/${p.pool_id}">${esc(p.pool_name)}</a></td><td class="r">${money(p.contribution)}</td><td class="r">${p.funding_pct}%</td>
+        ${i.pools.map(p => `<tr><td><a href="#investments/pool/${p.pool_id}">${esc(p.pool_name)}</a><br>${invPostStatus(p)}</td><td class="r">${money(p.contribution)}</td><td class="r">${p.funding_pct}%</td>
           <td class="r">${invSigned(p.pool_net)}</td><td class="r">${invSigned(p.attributable_net)}</td><td class="r"><b>${invSigned(p.share_amount)}</b></td></tr>`).join('')}</tbody></table></div>`
         : '<p class="muted">This investor has not contributed to a pool yet.</p>'}
         <h3>Payout ledger</h3>
-        <p class="muted small">Payouts are recorded here only and are not auto-posted to Cash book, to prevent double-counting main profit. Record the cash movement manually in Accounts if you want account balances to move.</p>
+        <p class="muted small">Payouts post to Accounts/Cash book by default as <b>Investment profit payout</b> khoroch, so the account balance goes down. It is not counted as a profit expense again. Deleting a payout here also deletes its linked Cash book entry.</p>
         ${i.payouts.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Date</th><th>Account</th><th>Note</th><th class="r">Amount</th><th></th></tr></thead><tbody>
-        ${i.payouts.map(p => `<tr><td>${esc(p.day)}</td><td>${esc(p.account_name || '—')}</td><td>${esc(p.note || '')}${p.settlement_id ? ' · settlement #' + p.settlement_id : ''}</td><td class="r">${money(p.amount)}</td>
+        ${i.payouts.map(p => `<tr><td>${esc(p.day)}</td><td>${esc(p.posted_account_name || p.account_name || '—')}<br>${invPostStatus(p)}</td><td>${esc(p.note || '')}${p.settlement_id ? ' · settlement #' + p.settlement_id : ''}</td><td class="r">${money(p.amount)}</td>
           <td class="r noprint">${write ? `<button class="btn ghost sm" data-pay-del="${p.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
         : '<p class="muted">No payout recorded.</p>'}</section>
       <dialog class="adlg wide" id="invDlg"></dialog></div>`;
@@ -467,7 +492,7 @@
     $('#invAddPayout').onclick = () => invPayoutForm(i, d.pools, d.accounts);
     $('#main .vroot').addEventListener('click', async e => {
       const del = e.target.closest('[data-pay-del]');
-      if (del && confirm('Delete this payout record?')) {
+      if (del && confirm('Delete this payout record and its linked Cash book entry?')) {
         try { await api(`investments/${i.id}/payouts/${del.dataset.payDel}`, { method: 'DELETE' }); toast('Payout deleted'); route(); } catch (err) { fail(err); }
       }
     });
@@ -481,9 +506,10 @@
       <label class="field"><span>Amount (BDT)</span><input name="amount" type="number" min="1" step="1" required></label>
       <label class="field"><span>Pool (optional)</span><select name="pool_id"><option value="">Not linked</option>${myPools.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
       <label class="field"><span>Settlement (optional)</span><select name="settlement_id"><option value="">Not linked</option>${settlements.map(x => `<option value="${x.id}">${esc(x.pool_name)} to ${esc(x.period_end)}</option>`).join('')}</select></label>
-      <label class="field"><span>Account</span><select name="account_id"><option value="">Choose account</option>${accounts.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label></div>
+      <label class="field"><span>Paid from account</span><select name="account_id">${invAccountOptions(accounts)}</select></label></div>
+      <label class="field"><span>Accounts posting</span><span><input type="checkbox" name="post_to_account" checked> Post to account/Cash book</span>
+      <small class="muted">Keep ON so the payout khoroch leaves the account. Turn OFF only explicitly, if this payout is already entered in Accounts.</small></label>
       <label class="field"><span>Note</span><input name="note"></label>
-      <p class="muted small">Not auto-posted to Cash book. Add the cash movement manually in Accounts if needed.</p>
       <button class="btn primary" type="submit">Save payout</button></form>`);
     $('#invPayoutF').onsubmit = async e => {
       e.preventDefault();
@@ -492,7 +518,8 @@
       body.pool_id = body.pool_id ? Number(body.pool_id) : null;
       body.settlement_id = body.settlement_id ? Number(body.settlement_id) : null;
       body.account_id = body.account_id ? Number(body.account_id) : null;
-      try { await api(`investments/${inv.id}/payouts`, { method: 'POST', body }); dlg.close(); toast('Payout recorded'); route(); }
+      body.post_to_account = e.target.post_to_account.checked;
+      try { const r = await api(`investments/${inv.id}/payouts`, { method: 'POST', body }); dlg.close(); toast(r.acc_entry_id ? 'Payout posted to Cash book' : 'Payout recorded (not posted)'); route(); }
       catch (err) { fail(err); }
     };
   }
@@ -2012,7 +2039,7 @@
   const KIND_LABEL = { revenue: 'Sales / income', capital: 'Share capital', loan: 'Loan taken', other_income: 'Other income',
     expense: 'Expense', stock: 'Stock (fabric, buttons)', asset: 'Asset (machine, furniture)', payout: 'Profit paid to partner', loan_repay: 'Loan repaid', courier: 'Courier charge' };
   const KIND_HELP = { stock: 'Not counted as expense when bought. Its cost counts when the thobe is sold.', asset: 'Long-term things like a machine. Not an expense for profit.',
-    payout: 'Money a partner takes from profit.', capital: 'Shareholder’s investment, not profit.', courier: 'Already estimated in Profit & loss from your courier rates.' };
+    payout: 'Profit paid out (shareholder or investor). Not a profit expense.', capital: 'Capital joma (shareholder or investor), not revenue/profit.', courier: 'Already estimated in Profit & loss from your courier rates.' };
   let ACC = null, accFilt = { from: '', to: '', type: '', category: '', account: '', partner: '', q: '' }, accPeriod = 'month';
   const todayBD = () => new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
   const shortDay = d => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
@@ -2113,31 +2140,33 @@
     const partners = ACC.partners.filter(p => p.active || p.id === e.partner_id);
     let attachment = e.attachment || '';
     const linked = e.id && e.source === 'order';
+    const linkedInv = e.id && e.source === 'investment';
     dlg.innerHTML = `<form class="adlg-body entry-form t-${type}${linked ? ' linked' : ''}" id="entryForm">
       <div class="adlg-head"><div><h2>${e.id ? 'Edit TX-' + e.id : { in: 'New joma', out: 'New khoroch', transfer: 'Move money between accounts' }[type]}</h2>
-        ${e.id ? `<p class="muted small">Added by ${esc(e.created_by || '—')}${e.updated_by ? ` · last edit ${esc(e.updated_by)}` : ''}${e.source === 'order' ? ` · from website order ${esc(e.order_no)}` : ''}</p>` : ''}</div><button type="button" class="icon" data-x aria-label="Close">×</button></div>
+        ${e.id ? `<p class="muted small">Added by ${esc(e.created_by || '—')}${e.updated_by ? ` · last edit ${esc(e.updated_by)}` : ''}${e.source === 'order' ? ` · from website order ${esc(e.order_no)}` : ''}${linkedInv ? ' · from Investments' : ''}</p>` : ''}</div><button type="button" class="icon" data-x aria-label="Close">×</button></div>
       ${linked ? `<p class="ck-lock">This money is linked to order <a href="#orders" data-q="${esc(e.order_no || e.ref)}">${esc(e.order_no || e.ref)}</a>. The amount and category can only change from the order (Edit order or Collect due), so the order and the cash book always agree. You can still change the date, account, note and receipt.</p>` : ''}
-      <div class="type-seg"${linked ? ' hidden' : ''}>${[['in', 'Joma'], ['out', 'Khoroch'], ['transfer', 'Transfer']].map(([k, l]) => `<button type="button" data-tsw="${k}" aria-pressed="${type === k}">${l}</button>`).join('')}</div>
+      ${linkedInv ? `<p class="ck-lock">This money is linked to <a href="#investments">Investments</a>. Amount, date, account and category can only change there, so the investment ledger and Cash book always agree. You can still change the note and receipt here.</p>` : ''}
+      <div class="type-seg"${linked || linkedInv ? ' hidden' : ''}>${[['in', 'Joma'], ['out', 'Khoroch'], ['transfer', 'Transfer']].map(([k, l]) => `<button type="button" data-tsw="${k}" aria-pressed="${type === k}">${l}</button>`).join('')}</div>
       <div class="g2">
-        <label class="field"><span>Date</span><input type="date" name="day" value="${esc(e.day || todayBD())}" required></label>
-        <label class="field big-amt"><span>Amount (৳)</span><input type="number" name="amount" min="1" step="1" inputmode="numeric" value="${e.amount || ''}" required ${linked ? 'readonly' : 'autofocus'}></label>
+        <label class="field"><span>Date</span><input type="date" name="day" value="${esc(e.day || todayBD())}" required ${linkedInv ? 'readonly' : ''}></label>
+        <label class="field big-amt"><span>Amount (৳)</span><input type="number" name="amount" min="1" step="1" inputmode="numeric" value="${e.amount || ''}" required ${linked || linkedInv ? 'readonly' : 'autofocus'}></label>
       </div>
       ${type === 'transfer' ? `<div class="g2">
         <label class="field"><span>From</span><select name="account_id">${accs.map(a => `<option value="${a.id}" ${a.id === e.account_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
         <label class="field"><span>To</span><select name="to_account_id">${accs.map((a, i) => `<option value="${a.id}" ${(e.to_account_id ? a.id === e.to_account_id : i === 1) ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label></div>`
       : `<div class="g2">
-        <label class="field"><span>Category</span><select name="category_id" id="enCat"${linked ? ' disabled' : ''}>${cats.map(c => `<option value="${c.id}" data-kind="${c.kind}" ${c.id === e.category_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select><small class="muted" id="kindHelp"></small></label>
-        <label class="field"><span>${type === 'in' ? 'Came into' : 'Paid from'}</span><select name="account_id">${accs.filter(a => a.kind !== 'courier' || a.id === e.account_id).map(a => `<option value="${a.id}" ${a.id === e.account_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label></div>
+        <label class="field"><span>Category</span><select name="category_id" id="enCat"${linked || linkedInv ? ' disabled' : ''}>${cats.map(c => `<option value="${c.id}" data-kind="${c.kind}" ${c.id === e.category_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select><small class="muted" id="kindHelp"></small></label>
+        <label class="field"><span>${type === 'in' ? 'Came into' : 'Paid from'}</span><select name="account_id"${linkedInv ? ' disabled' : ''}>${accs.filter(a => a.kind !== 'courier' || a.id === e.account_id).map(a => `<option value="${a.id}" ${a.id === e.account_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label></div>
         <label class="field" id="partnerRow" hidden><span>Shareholder</span><select name="partner_id"><option value="">Choose…</option>${partners.map(p => `<option value="${p.id}" ${p.id === e.partner_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
-        <label class="field"><span>${type === 'in' ? 'Received from' : 'Paid to'} <small>optional</small></span><input name="person" value="${esc(e.person || '')}" list="personList"></label>`}
+        <label class="field"><span>${type === 'in' ? 'Received from' : 'Paid to'} <small>optional</small></span><input name="person" value="${esc(e.person || '')}" list="personList" ${linkedInv ? 'readonly' : ''}></label>`}
       <div class="g2">
-        <label class="field"><span>Voucher / reference <small>optional</small></span><input name="ref" value="${esc(e.ref || '')}"></label>
+        <label class="field"><span>Voucher / reference <small>optional</small></span><input name="ref" value="${esc(e.ref || '')}" ${linkedInv ? 'readonly' : ''}></label>
         <label class="field"><span>Note <small>optional</small></span><input name="note" value="${esc(e.note || '')}" placeholder="What was it for?"></label></div>
       <div class="attach"><div id="attPrev">${attachment ? `<a href="/img/${esc(attachment)}" target="_blank" rel="noopener"><img src="/img/${esc(attachment)}" alt="Receipt"></a>` : ''}</div>
         <label class="upload"><input type="file" accept="image/*" id="attUp" hidden><span class="btn ghost sm">${attachment ? 'Change receipt photo' : 'Add receipt photo'}</span></label>
         ${attachment ? '<button type="button" class="text-btn" id="attRm">Remove</button>' : ''}</div>
       <p class="err" id="enErr" hidden></p>
-      <div class="row-btns">${e.id && (linked ? ME.user.role === 'super' : ['super', 'admin'].includes(ME.user.role)) ? '<button type="button" class="btn danger sm" id="enDel">Delete</button>' : ''}<span class="spacer"></span>
+      <div class="row-btns">${e.id && !linkedInv && (linked ? ME.user.role === 'super' : ['super', 'admin'].includes(ME.user.role)) ? '<button type="button" class="btn danger sm" id="enDel">Delete</button>' : ''}<span class="spacer"></span>
         <button type="button" class="btn ghost" data-x>Cancel</button>${e.id ? '' : '<button type="submit" class="btn ghost" data-again>Save and add another</button>'}<button type="submit" class="btn primary">${e.id ? 'Save changes' : 'Save'}</button></div>
       <datalist id="personList">${[...new Set(ACC.partners.map(p => p.name))].map(n => `<option value="${esc(n)}">`).join('')}</datalist>
     </form>`;
@@ -2146,7 +2175,7 @@
     const kindSync = () => {
       const sel = $('#enCat'); if (!sel) return;
       const k = sel.selectedOptions[0] ? sel.selectedOptions[0].dataset.kind : '';
-      $('#partnerRow').hidden = !(k === 'capital' || k === 'payout');
+      $('#partnerRow').hidden = linkedInv || !(k === 'capital' || k === 'payout');
       $('#kindHelp').textContent = KIND_HELP[k] || '';
     };
     if ($('#enCat')) { $('#enCat').addEventListener('change', kindSync); kindSync(); }
@@ -2216,7 +2245,7 @@
         <thead><tr><th>ID</th><th>Date</th><th>Type</th><th>Category</th><th>Details</th><th>Account</th><th class="r">Amount</th><th>By</th></tr></thead>
         <tbody>${d.rows.map((e, i) => `<tr data-row="${i}" tabindex="0">
           <td class="muted nowrap">TX-${e.id}</td><td class="nowrap">${esc(e.day)}</td><td>${typeTag(e.type)}</td><td>${entryWhat(e)}</td>
-          <td>${esc(e.person || '')}${e.person && e.note ? ' · ' : ''}<span class="muted">${esc(e.note || '')}</span>${e.ref ? ` <span class="ref">#${esc(e.ref)}</span>` : ''}${e.attachment ? ' 📎' : ''}${e.source === 'order' ? ' <b class="tag">Website</b>' : e.source === 'import' ? ' <b class="tag">Sheet</b>' : ''}</td>
+          <td>${esc(e.person || '')}${e.person && e.note ? ' · ' : ''}<span class="muted">${esc(e.note || '')}</span>${e.ref ? ` <span class="ref">#${esc(e.ref)}</span>` : ''}${e.attachment ? ' 📎' : ''}${e.source === 'order' ? ' <b class="tag">Website</b>' : e.source === 'import' ? ' <b class="tag">Sheet</b>' : e.source === 'investment' ? ' <b class="tag">Investment</b>' : ''}</td>
           <td class="nowrap">${e.type === 'transfer' ? `${esc(e.account)} → ${esc(e.to_account)}` : esc(e.account || '')}</td>
           <td class="r nowrap">${entryAmt(e)}</td><td class="small muted">${esc(e.created_by || '')}${e.updated_by ? `<br>edit: ${esc(e.updated_by)}` : ''}</td></tr>`).join('')}</tbody></table></div>`
         : '<p class="empty">No entries match. Clear the filters or add a new entry.</p>'}

@@ -52,6 +52,10 @@ const one = (text, ...params) => sqlite.prepare(text).get(...params);
 await call('/api/admin/login', 'POST', { username: '', password: 'local-test-only' });
 sql("INSERT INTO settings (key, value) VALUES ('finance', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
   JSON.stringify({ courier_inside: 0, courier_outside: 0, cod_fee_pct: 0 }));
+const cashAcc = one("SELECT id FROM acc_accounts WHERE kind='cash' ORDER BY id LIMIT 1").id;
+const bkashAcc = one("SELECT id FROM acc_accounts WHERE kind='bkash' ORDER BY id LIMIT 1").id;
+const invEntries = () => sqlite.prepare(`SELECT e.*, c.name AS category, c.kind FROM acc_entries e
+  LEFT JOIN acc_categories c ON c.id = e.category_id WHERE e.source = 'investment' ORDER BY e.id`).all();
 const productId = Number(sql("INSERT INTO products (code, name_en, price) VALUES ('AH-TEST', 'Test thobe', 2100)").lastInsertRowid);
 const sizeM = Number(sql("INSERT INTO product_sizes (product_id, label, stock) VALUES (?, 'M/56', 60)", productId).lastInsertRowid);
 const sizeL = Number(sql("INSERT INTO product_sizes (product_id, label, stock) VALUES (?, 'L/58', 90)", productId).lastInsertRowid);
@@ -86,14 +90,64 @@ assert.equal(p1.contributions.find(c => c.investment_id === a.id).attributable_n
 assert.equal(p1.contributions.find(c => c.investment_id === a.id).share_amount, 3750);
 assert.equal(one('SELECT stock FROM product_sizes WHERE id=?', sizeM).stock, 60, 'lot must not change stock');
 
+// Accounts posting defaults: investor taka is joma as capital (not revenue),
+// own capital is not posted again by default.
+const contribA = p1.contributions.find(c => c.investment_id === a.id);
+const contribOwn = p1.contributions.find(c => c.source_type === 'own');
+assert.ok(contribA.acc_entry_id, 'investor contribution must post to Accounts by default');
+assert.equal(contribA.posted_account_name, 'Cash');
+assert.equal(contribOwn.acc_entry_id, null, 'own capital must not post by default');
+let posted = invEntries();
+assert.equal(posted.length, 1);
+assert.deepEqual(
+  { type: posted[0].type, amount: posted[0].amount, account_id: posted[0].account_id, person: posted[0].person, kind: posted[0].kind, category: posted[0].category },
+  { type: 'in', amount: 150000, account_id: cashAcc, person: 'Investor A', kind: 'capital', category: 'Investment capital' });
+assert.equal(one(`SELECT COALESCE(SUM(e.amount),0) AS v FROM acc_entries e JOIN acc_categories c ON c.id=e.category_id
+  WHERE c.kind IN ('revenue','other_income')`).v, 0, 'investment capital must not count as revenue');
+
 // Settlement snapshot + payout ledger: same profit cannot be due twice.
 const settlement = await call(`/api/admin/investments/pools/${pool1.id}/settle`, 'POST', { period_end: '2026-01-31' });
 assert.equal(settlement.poolNet, 40000);
-await call(`/api/admin/investments/${a.id}/payouts`, 'POST', {
+const payout1 = await call(`/api/admin/investments/${a.id}/payouts`, 'POST', {
   day: '2026-02-01', amount: 3750, pool_id: pool1.id, settlement_id: settlement.id
 });
 data = await call('/api/admin/investments');
 assert.equal(data.investments.find(i => i.id === a.id).summary.profitDue, 0);
+assert.ok(payout1.acc_entry_id, 'payout must post to Cash book by default');
+posted = invEntries();
+const payoutEntry = posted.find(e => e.id === payout1.acc_entry_id);
+assert.deepEqual(
+  { type: payoutEntry.type, amount: payoutEntry.amount, account_id: payoutEntry.account_id, person: payoutEntry.person, kind: payoutEntry.kind },
+  { type: 'out', amount: 3750, account_id: cashAcc, person: 'Investor A', kind: 'payout' });
+const overview = await call('/api/admin/acc/overview?from=2026-01-01&to=2026-02-28');
+assert.equal(overview.accounts.find(x => x.id === cashAcc).balance, 150000 - 3750, 'Cash balance = capital joma - payout khoroch');
+
+// Re-saving the settled pool (posting fields only) updates the same TX, never duplicates.
+p1 = data.pools.find(p => p.id === pool1.id);
+const pool1Body = postA => ({ name: 'Pool 1', status: 'active', contributions: p1.contributions.map(c => ({
+  id: c.id, source_type: c.source_type, investment_id: c.investment_id, contributor_name: c.contributor_name,
+  amount: c.amount, contribution_date: c.contribution_date, note: c.note,
+  account_id: c.investment_id === a.id ? bkashAcc : cashAcc,
+  post_to_account: c.investment_id === a.id ? postA : false
+})) });
+await call(`/api/admin/investments/pools/${pool1.id}`, 'PUT', pool1Body(true));
+await call(`/api/admin/investments/pools/${pool1.id}`, 'PUT', pool1Body(true));
+posted = invEntries().filter(e => e.ref === 'INV-CONTRIB-' + contribA.id);
+assert.equal(posted.length, 1, 're-save must not duplicate the contribution entry');
+assert.equal(posted[0].id, contribA.acc_entry_id);
+assert.equal(posted[0].account_id, bkashAcc, 'edit must move the linked entry to the chosen account');
+await call(`/api/admin/investments/pools/${pool1.id}`, 'PUT', pool1Body(false));
+assert.equal(invEntries().filter(e => e.ref === 'INV-CONTRIB-' + contribA.id).length, 0, 'turning posting off deletes the linked entry');
+await call(`/api/admin/investments/pools/${pool1.id}`, 'PUT', pool1Body(true));
+assert.equal(invEntries().filter(e => e.ref === 'INV-CONTRIB-' + contribA.id).length, 1, 'turning posting back on re-posts once');
+
+// Deleting a payout deletes its linked Cash book entry (no orphan).
+const payout2 = await call(`/api/admin/investments/${a.id}/payouts`, 'POST', {
+  day: '2026-02-02', amount: 100, account_id: bkashAcc, post_to_account: true
+});
+assert.ok(invEntries().some(e => e.id === payout2.acc_entry_id));
+await call(`/api/admin/investments/${a.id}/payouts/${payout2.id}`, 'DELETE');
+assert.equal(invEntries().filter(e => e.ref === 'INV-PAYOUT-' + payout2.id).length, 0);
 
 // Investor B: generic large capital and different percentages. Own stock beyond
 // the 10-piece lot must not be allocated even though the order is for 100.
@@ -146,5 +200,42 @@ assert.equal(one("SELECT COALESCE(SUM(qty),0) AS q FROM lot_allocations WHERE or
 sql("UPDATE orders SET status='cancelled', cancel_type='' WHERE order_no='T4'");
 await call('/api/admin/investments/sync', 'POST', {});
 assert.equal(one("SELECT COUNT(*) AS n FROM lot_allocations WHERE order_no='T4'").n, 0);
+
+// Explicit own-capital posting, direct-expense posting, contribution edit/remove
+// and pool delete must keep Cash book in sync with no duplicates or orphans.
+const dInv = await call('/api/admin/investments', 'POST', {
+  investor_name: 'Investor D', capital: 50000, profit_pct: 25, loss_pct: 100, start_date: '2026-01-01'
+});
+const pool4 = await call('/api/admin/investments/pools', 'POST', {
+  name: 'Pool 4', contributions: [
+    { source_type: 'investor', investment_id: dInv.id, amount: 10000, contribution_date: '2026-01-01', account_id: bkashAcc, post_to_account: true },
+    { source_type: 'own', contributor_name: 'Own capital', amount: 10000, contribution_date: '2026-01-01', account_id: cashAcc, post_to_account: true }
+  ]
+});
+data = await call('/api/admin/investments');
+let p4 = data.pools.find(p => p.id === pool4.id);
+assert.ok(p4.contributions.every(c => c.acc_entry_id), 'explicitly posted own capital must also joma');
+const expense = await call(`/api/admin/investments/pools/${pool4.id}/expenses`, 'POST', {
+  day: '2026-01-05', category: 'Transport', amount: 500, account_id: cashAcc, post_to_account: true
+});
+const expenseEntry = invEntries().find(e => e.id === expense.acc_entry_id);
+assert.deepEqual({ type: expenseEntry.type, amount: expenseEntry.amount, kind: expenseEntry.kind },
+  { type: 'out', amount: 500, kind: 'expense' });
+await call(`/api/admin/investments/pools/${pool4.id}/expenses/${expense.id}`, 'DELETE');
+assert.equal(invEntries().filter(e => e.ref === 'INV-EXPENSE-' + expense.id).length, 0, 'expense delete removes linked entry');
+
+const ownContrib4 = p4.contributions.find(c => c.source_type === 'own');
+await call(`/api/admin/investments/pools/${pool4.id}`, 'PUT', {
+  name: 'Pool 4', status: 'active', contributions: [
+    { id: p4.contributions.find(c => c.investment_id === dInv.id).id, source_type: 'investor', investment_id: dInv.id,
+      amount: 12000, contribution_date: '2026-01-01', account_id: bkashAcc, post_to_account: true }
+  ]
+});
+posted = invEntries().filter(e => e.ref.startsWith('INV-CONTRIB-') && e.person === 'Investor D');
+assert.equal(posted.length, 1);
+assert.equal(posted[0].amount, 12000, 'contribution amount edit updates linked entry');
+assert.equal(invEntries().filter(e => e.ref === 'INV-CONTRIB-' + ownContrib4.id).length, 0, 'removed contribution deletes linked entry');
+await call(`/api/admin/investments/pools/${pool4.id}`, 'DELETE');
+assert.equal(invEntries().filter(e => e.person === 'Investor D').length, 0, 'pool delete removes linked entries');
 
 console.log('investment pool tests passed');

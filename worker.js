@@ -100,6 +100,7 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS idx_acc_day ON acc_entries(day)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_acc_order ON acc_entries(order_no) WHERE order_no IS NOT NULL`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_acc_import ON acc_entries(import_id) WHERE import_id IS NOT NULL`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_acc_investment_ref ON acc_entries(ref) WHERE source = 'investment' AND ref != ''`,
   `CREATE TABLE IF NOT EXISTS stock_counts (id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, fabric INTEGER DEFAULT 0, goods INTEGER DEFAULT 0, other INTEGER DEFAULT 0,
     note TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
   `CREATE TABLE IF NOT EXISTS upload_log (ip TEXT NOT NULL, day TEXT NOT NULL, n INTEGER DEFAULT 0, PRIMARY KEY (ip, day))`,
@@ -126,7 +127,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS pool_contributions (id INTEGER PRIMARY KEY AUTOINCREMENT, pool_id INTEGER NOT NULL,
     source_type TEXT NOT NULL DEFAULT 'investor', investment_id INTEGER, contributor_name TEXT NOT NULL,
     amount INTEGER NOT NULL, contribution_date TEXT NOT NULL DEFAULT '', note TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP, account_id INTEGER, account_name TEXT DEFAULT '', post_to_account INTEGER DEFAULT 0, acc_entry_id INTEGER)`,
   `CREATE INDEX IF NOT EXISTS idx_pool_contrib_pool ON pool_contributions(pool_id)`,
   `CREATE INDEX IF NOT EXISTS idx_pool_contrib_inv ON pool_contributions(investment_id)`,
   `CREATE TABLE IF NOT EXISTS purchase_lots (id INTEGER PRIMARY KEY AUTOINCREMENT, pool_id INTEGER NOT NULL,
@@ -146,7 +147,8 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS idx_lot_alloc_pool ON lot_allocations(pool_id, order_day, id)`,
   `CREATE TABLE IF NOT EXISTS pool_expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, pool_id INTEGER NOT NULL,
     day TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'Direct expense', amount INTEGER NOT NULL, note TEXT DEFAULT '',
-    created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
+    created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP, account_id INTEGER, account_name TEXT DEFAULT '',
+    post_to_account INTEGER DEFAULT 0, acc_entry_id INTEGER)`,
   `CREATE TABLE IF NOT EXISTS pool_settlements (id INTEGER PRIMARY KEY AUTOINCREMENT, pool_id INTEGER NOT NULL,
     period_start TEXT NOT NULL DEFAULT '', period_end TEXT NOT NULL, pool_net REAL NOT NULL DEFAULT 0,
     note TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
@@ -155,7 +157,7 @@ const SCHEMA = [
     contribution_amount INTEGER NOT NULL, attributable_net REAL NOT NULL DEFAULT 0, share_amount REAL NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS investment_payouts (id INTEGER PRIMARY KEY AUTOINCREMENT, investment_id INTEGER NOT NULL, pool_id INTEGER, settlement_id INTEGER,
     day TEXT NOT NULL, amount INTEGER NOT NULL, account_id INTEGER, account_name TEXT DEFAULT '', note TEXT DEFAULT '',
-    created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP)`
+    created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP, post_to_account INTEGER DEFAULT 0, acc_entry_id INTEGER)`
 ];
 // পুরনো ডাটাবেসে নতুন কলাম যোগ (আগে থেকে থাকলে এরর হয়, সেটা উপেক্ষা করা হয়)
 const MIGRATIONS = [
@@ -191,7 +193,19 @@ const MIGRATIONS = [
   `ALTER TABLE gallery ADD COLUMN spots TEXT DEFAULT '[]'`,
   `ALTER TABLE orders ADD COLUMN courier_cost INTEGER`,
   `ALTER TABLE abandoned ADD COLUMN reminded_at TEXT DEFAULT ''`,
-  `ALTER TABLE reviews ADD COLUMN photos TEXT DEFAULT '[]'`
+  `ALTER TABLE reviews ADD COLUMN photos TEXT DEFAULT '[]'`,
+  // Investment money posted to Accounts/Cash book (linked by acc_entry_id + unique ref).
+  // Existing investment records are NOT backfilled: post_to_account stays 0 until re-saved with posting on.
+  `ALTER TABLE pool_contributions ADD COLUMN account_id INTEGER`,
+  `ALTER TABLE pool_contributions ADD COLUMN account_name TEXT DEFAULT ''`,
+  `ALTER TABLE pool_contributions ADD COLUMN post_to_account INTEGER DEFAULT 0`,
+  `ALTER TABLE pool_contributions ADD COLUMN acc_entry_id INTEGER`,
+  `ALTER TABLE pool_expenses ADD COLUMN account_id INTEGER`,
+  `ALTER TABLE pool_expenses ADD COLUMN account_name TEXT DEFAULT ''`,
+  `ALTER TABLE pool_expenses ADD COLUMN post_to_account INTEGER DEFAULT 0`,
+  `ALTER TABLE pool_expenses ADD COLUMN acc_entry_id INTEGER`,
+  `ALTER TABLE investment_payouts ADD COLUMN post_to_account INTEGER DEFAULT 0`,
+  `ALTER TABLE investment_payouts ADD COLUMN acc_entry_id INTEGER`
 ];
 
 const DEFAULT_SHOP = {
@@ -1988,6 +2002,7 @@ async function accApi(req, env, parts, m, url, user) {
       const e = await entryById(env, id);
       if (!e) return bad('Entry not found.', 404);
       if (e.source === 'order' && e.amount > 0 && user.role !== 'super') return bad(`This money is linked to order ${e.order_no || e.ref}. Change or cancel the order instead.`);
+      if (e.source === 'investment') return bad('This money is linked to Investments. Change or delete it from Investments, so the investment ledger and Cash book stay the same.');
       await D.prepare('DELETE FROM acc_entries WHERE id = ?').bind(id).run();
       await audit(env, user, 'DELETE', 'acc', 'TX-' + id, describeEntry(e));
       return json({ ok: true });
@@ -2060,7 +2075,10 @@ async function accApi(req, env, parts, m, url, user) {
     const where = b.keep_orders ? "WHERE source != 'order'" : '';
     const atts = (await D.prepare(`SELECT attachment FROM acc_entries ${where ? where + " AND attachment != ''" : "WHERE attachment != ''"}`).all()).results.map(r => r.attachment).filter(Boolean);
     const n = (await D.prepare(`SELECT COUNT(*) AS n FROM acc_entries ${where}`).first()).n;
-    const ops = [D.prepare(`DELETE FROM acc_entries ${where}`)];
+    const ops = [D.prepare(`DELETE FROM acc_entries ${where}`),
+      D.prepare('UPDATE pool_contributions SET acc_entry_id=NULL, post_to_account=0'),
+      D.prepare('UPDATE pool_expenses SET acc_entry_id=NULL, post_to_account=0'),
+      D.prepare('UPDATE investment_payouts SET acc_entry_id=NULL, post_to_account=0')];
     if (b.reset_opening) ops.push(D.prepare('UPDATE acc_accounts SET opening = 0'));
     if (b.reset_target_log) ops.push(D.prepare('DELETE FROM acc_target_log'));
     await D.batch(ops);
@@ -2094,11 +2112,18 @@ const describeEntry = e => [e.day, e.type === 'in' ? 'Joma' : e.type === 'out' ?
 async function saveEntry(req, env, id, user) {
   const D = env.DB, b = await readJson(req) || {};
   // অর্ডারের সাথে যুক্ত টাকা Cash book থেকে বদলালে অর্ডার আর হিসাব আলাদা হয়ে যায়, তাই টাকা/খাত এখানে বদলানো যায় না
+  let linkedInvestment = null;
   if (id) {
-    const linked = await D.prepare("SELECT * FROM acc_entries WHERE id = ? AND source = 'order'").bind(id).first();
-    if (linked) {
+    const linked = await D.prepare("SELECT * FROM acc_entries WHERE id = ? AND source IN ('order', 'investment')").bind(id).first();
+    if (linked && linked.source === 'order') {
       if (b.amount != null && Math.round(Number(b.amount) || 0) !== linked.amount) return bad(`This money is linked to order ${linked.order_no || linked.ref}. Change the amount from Orders › Edit order (or Collect due), so the order and the cash book stay the same.`);
       Object.assign(b, { amount: linked.amount, type: linked.type, category_id: linked.category_id, ref: linked.ref, partner_id: linked.partner_id });
+    } else if (linked) {
+      // Investment-linked money: only note/receipt may change here. Amount, date,
+      // account and category change from Investments, keeping both ledgers equal.
+      linkedInvestment = linked;
+      Object.assign(b, { day: linked.day, amount: linked.amount, type: linked.type, category_id: linked.category_id,
+        account_id: linked.account_id, ref: linked.ref, partner_id: null, person: linked.person });
     }
   }
   const type = ['in', 'out', 'transfer'].includes(b.type) ? b.type : '';
@@ -2116,7 +2141,7 @@ async function saveEntry(req, env, id, user) {
   } else {
     cat = await D.prepare('SELECT * FROM acc_categories WHERE id = ? AND type = ?').bind(int(b.category_id), type).first();
     if (!cat) return bad('Choose the category.');
-    if (cat.kind === 'capital' || cat.kind === 'payout') {
+    if ((cat.kind === 'capital' || cat.kind === 'payout') && !linkedInvestment) {
       partner = await D.prepare('SELECT id FROM acc_partners WHERE id = ?').bind(int(b.partner_id)).first();
       if (!partner) return bad('Choose the shareholder.');
     }
@@ -2330,6 +2355,67 @@ async function importEntries(req, env, user) {
 const invDayOk = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
 const invRound = n => Math.round((Number(n) || 0) * 100) / 100;
 const invPct = v => { const n = Number(v); return Number.isFinite(n) && n >= 0 && n <= 100 ? Math.round(n * 100) / 100 : null; };
+// ---- Investment money in Accounts/Cash book ----
+// Contributions post as capital inflow (never revenue/profit), payouts as payout
+// outflow (never a profit expense), direct pool expenses as expense outflow.
+// Each linked entry has source='investment' and a unique ref, so re-saving a
+// pool/payout/expense updates the same TX instead of creating a duplicate.
+const invBool = (v, def) => v === undefined || v === null ? def : v === true || v === 1 || v === '1' || v === 'on' || v === 'true';
+async function invAccount(env, accountId, required) {
+  const D = env.DB;
+  if (accountId) {
+    const a = await D.prepare('SELECT id, name, kind, active FROM acc_accounts WHERE id = ?').bind(int(accountId)).first();
+    if (!a || !a.active || a.kind === 'courier') return { error: 'Choose a valid account (Cash, bKash, Nagad or Bank).' };
+    return { account: a };
+  }
+  if (!required) return { account: null };
+  const a = await D.prepare(`SELECT id, name, kind, active FROM acc_accounts
+    WHERE active = 1 AND kind != 'courier' ORDER BY CASE kind WHEN 'cash' THEN 0 ELSE 1 END, sort, id LIMIT 1`).first();
+  if (!a) return { error: 'No Cash/bKash/Nagad/Bank account exists to post this money to.' };
+  return { account: a };
+}
+async function invCategory(env, type, name, kind) {
+  const D = env.DB, n = str(name, 60) || 'Direct expense';
+  let c = await D.prepare('SELECT * FROM acc_categories WHERE type = ? AND lower(name) = lower(?) ORDER BY id LIMIT 1').bind(type, n).first();
+  if (c && c.kind === kind) {
+    if (!c.active) await D.prepare('UPDATE acc_categories SET active = 1 WHERE id = ?').bind(c.id).run();
+    return c.id;
+  }
+  if (c) {
+    // A same-named category with another kind (e.g. "Fabric" = stock) must not
+    // swallow a pool expense: use a clearly named expense category instead.
+    const alt = (n + (kind === 'expense' ? ' (pool expense)' : ' (investment)')).slice(0, 60);
+    c = await D.prepare('SELECT * FROM acc_categories WHERE type = ? AND lower(name) = lower(?) ORDER BY id LIMIT 1').bind(type, alt).first();
+    if (c && c.kind === kind) {
+      if (!c.active) await D.prepare('UPDATE acc_categories SET active = 1 WHERE id = ?').bind(c.id).run();
+      return c.id;
+    }
+    if (c) await D.prepare('UPDATE acc_categories SET kind = ?, active = 1 WHERE id = ?').bind(kind, c.id).run();
+    else return (await D.prepare('INSERT INTO acc_categories (type, name, kind, sort) VALUES (?,?,?,55)').bind(type, alt, kind).run()).meta.last_row_id;
+    return c.id;
+  }
+  return (await D.prepare('INSERT INTO acc_categories (type, name, kind, sort) VALUES (?,?,?,55)').bind(type, n, kind).run()).meta.last_row_id;
+}
+async function invPostEntry(env, user, o) {
+  const D = env.DB;
+  const categoryId = await invCategory(env, o.type, o.categoryName, o.kind);
+  const existing = await D.prepare("SELECT id FROM acc_entries WHERE source = 'investment' AND ref = ?").bind(o.ref).first()
+    || (o.existingId ? await D.prepare('SELECT id FROM acc_entries WHERE id = ?').bind(o.existingId).first() : null);
+  const vals = [o.day, o.type, categoryId, o.amount, o.account.id, str(o.person, 80), o.ref, str(o.note, 300)];
+  if (existing) {
+    await D.prepare(`UPDATE acc_entries SET day=?, type=?, category_id=?, amount=?, account_id=?, to_account_id=NULL,
+      partner_id=NULL, person=?, ref=?, note=?, source='investment', order_no=NULL, updated_by=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+      .bind(...vals, user.name, existing.id).run();
+    return existing.id;
+  }
+  return (await D.prepare(`INSERT INTO acc_entries
+    (day, type, category_id, amount, account_id, person, ref, note, source, created_by) VALUES (?,?,?,?,?,?,?,?, 'investment', ?)`)
+    .bind(...vals, user.name).run()).meta.last_row_id;
+}
+async function invDeleteEntry(env, entryId, ref) {
+  await env.DB.prepare("DELETE FROM acc_entries WHERE source = 'investment' AND (id = ? OR ref = ?)")
+    .bind(entryId || 0, ref || '').run();
+}
 function invAttribution(poolNet, contribution, poolTotal, profitPct, lossPct) {
   const fundingPct = poolTotal > 0 ? contribution / poolTotal * 100 : 0;
   const attributable = poolTotal > 0 ? poolNet * contribution / poolTotal : 0;
@@ -2423,15 +2509,18 @@ async function investmentData(env) {
   const [investments, pools, contributions, lots, allocations, expenses, payouts, settlements, settlementLines, accounts, fin] = await Promise.all([
     D.prepare('SELECT * FROM investments ORDER BY status, investor_name, id').all(),
     D.prepare('SELECT * FROM funding_pools ORDER BY status, id DESC').all(),
-    D.prepare('SELECT * FROM pool_contributions ORDER BY pool_id, id').all(),
+    D.prepare(`SELECT c.*, a.name AS posted_account_name FROM pool_contributions c
+      LEFT JOIN acc_accounts a ON a.id = c.account_id ORDER BY c.pool_id, c.id`).all(),
     D.prepare('SELECT * FROM purchase_lots ORDER BY purchase_date, id').all(),
     D.prepare(`SELECT a.*, o.status AS current_status, o.cancel_type, o.name AS customer_name
       FROM lot_allocations a LEFT JOIN orders o ON o.id = a.order_id ORDER BY a.order_day, a.id`).all(),
-    D.prepare('SELECT * FROM pool_expenses ORDER BY day DESC, id DESC').all(),
-    D.prepare('SELECT * FROM investment_payouts ORDER BY day DESC, id DESC').all(),
+    D.prepare(`SELECT e.*, a.name AS posted_account_name FROM pool_expenses e
+      LEFT JOIN acc_accounts a ON a.id = e.account_id ORDER BY e.day DESC, e.id DESC`).all(),
+    D.prepare(`SELECT p.*, a.name AS posted_account_name FROM investment_payouts p
+      LEFT JOIN acc_accounts a ON a.id = p.account_id ORDER BY p.day DESC, p.id DESC`).all(),
     D.prepare('SELECT * FROM pool_settlements ORDER BY period_end DESC, id DESC').all(),
     D.prepare('SELECT * FROM pool_settlement_lines ORDER BY settlement_id, id').all(),
-    D.prepare('SELECT id, name, kind FROM acc_accounts WHERE active = 1 ORDER BY sort, id').all(),
+    D.prepare("SELECT id, name, kind FROM acc_accounts WHERE active = 1 AND kind != 'courier' ORDER BY sort, id").all(),
     getFinance(env)
   ]);
   const invById = Object.fromEntries(investments.results.map(i => [i.id, i]));
@@ -2521,7 +2610,9 @@ async function investmentData(env) {
       if (c.share_amount > 0) positiveShare += c.share_amount; else lossBorne += -c.share_amount;
       capitalAtRisk += pool.summary.capitalAtRisk * (pool.summary.totalFunding ? c.amount / pool.summary.totalFunding : 0);
       poolParts.push({ pool_id: pool.id, pool_name: pool.name, contribution: c.amount, funding_pct: c.funding_pct,
-        pool_net: pool.summary.realizedNet, attributable_net: c.attributable_net, share_amount: c.share_amount });
+        pool_net: pool.summary.realizedNet, attributable_net: c.attributable_net, share_amount: c.share_amount,
+        post_to_account: c.post_to_account, acc_entry_id: c.acc_entry_id,
+        posted_account_name: c.posted_account_name || c.account_name || '' });
     }
     const invPayouts = payouts.results.filter(p => p.investment_id === inv.id);
     const paidOut = invPayouts.reduce((s, p) => s + p.amount, 0);
@@ -2555,10 +2646,17 @@ async function invValidateContributions(env, rows, poolId) {
   for (const r of rows.slice(0, 30)) {
     const amount = Math.round(Number(r.amount) || 0);
     if (amount <= 0) return { error: 'Every contribution amount must be more than 0.' };
+    // Investor money posts to Accounts by default; own capital does not, because
+    // it is usually already in an account and posting again would double-count it.
+    const post = invBool(r.post_to_account, r.source_type !== 'own');
+    const accRes = await invAccount(env, r.account_id, post);
+    if (accRes.error) return { error: accRes.error };
+    const posting = { id: int(r.id) || null, account_id: accRes.account ? accRes.account.id : null,
+      account_name: accRes.account ? accRes.account.name : '', post_to_account: post ? 1 : 0 };
     if (r.source_type === 'own') {
       const ownDate = str(r.contribution_date, 10) || new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
       if (!invDayOk(ownDate)) return { error: 'Choose a valid contribution date.' };
-      out.push({ source_type: 'own', investment_id: null, contributor_name: str(r.contributor_name, 100) || 'Own capital', amount, contribution_date: ownDate, note: str(r.note, 300) });
+      out.push({ ...posting, source_type: 'own', investment_id: null, contributor_name: str(r.contributor_name, 100) || 'Own capital', amount, contribution_date: ownDate, note: str(r.note, 300) });
       continue;
     }
     const invId = int(r.investment_id);
@@ -2571,9 +2669,56 @@ async function invValidateContributions(env, rows, poolId) {
     if (used.v + amount > inv.capital) return { error: `${inv.investor_name} has ${inv.capital - used.v} unallocated capital left.` };
     const cDate = str(r.contribution_date, 10) || inv.start_date;
     if (!invDayOk(cDate) || cDate < inv.start_date) return { error: `${inv.investor_name} contribution date cannot be before the investment start date.` };
-    out.push({ source_type: 'investor', investment_id: invId, contributor_name: inv.investor_name, amount, contribution_date: cDate, note: str(r.note, 300) });
+    out.push({ ...posting, source_type: 'investor', investment_id: invId, contributor_name: inv.investor_name, amount, contribution_date: cDate, note: str(r.note, 300) });
   }
   return { value: out, total: out.reduce((s, c) => s + c.amount, 0) };
+}
+// Save pool contributions in place (never delete+reinsert on edit), keeping each
+// contribution's linked Cash book entry in sync. Removed contributions delete
+// their linked entry; unchecking posting deletes it; re-checking re-posts once.
+async function invSaveContributions(env, user, poolId, poolName, contributions) {
+  const D = env.DB;
+  const existing = (await D.prepare('SELECT * FROM pool_contributions WHERE pool_id = ? ORDER BY id').bind(poolId).all()).results;
+  const used = new Set(), matched = [];
+  for (const c of contributions) {
+    let old = c.id ? existing.find(x => x.id === c.id && !used.has(x.id)) : null;
+    if (!old) old = existing.find(x => !used.has(x.id) && x.source_type === c.source_type
+      && (c.source_type === 'investor' ? x.investment_id === c.investment_id : x.contributor_name === c.contributor_name));
+    if (old) used.add(old.id);
+    matched.push({ c, old });
+  }
+  for (const old of existing) {
+    if (used.has(old.id)) continue;
+    await invDeleteEntry(env, old.acc_entry_id, 'INV-CONTRIB-' + old.id);
+    await D.prepare('DELETE FROM pool_contributions WHERE id = ?').bind(old.id).run();
+  }
+  for (const { c, old } of matched) {
+    let id = old ? old.id : null;
+    const vals = [c.source_type, c.investment_id, c.contributor_name, c.amount, c.contribution_date, c.note,
+      c.account_id, c.account_name, c.post_to_account];
+    if (old) {
+      await D.prepare(`UPDATE pool_contributions SET source_type=?, investment_id=?, contributor_name=?, amount=?,
+        contribution_date=?, note=?, account_id=?, account_name=?, post_to_account=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+        .bind(...vals, id).run();
+    } else {
+      id = (await D.prepare(`INSERT INTO pool_contributions
+        (pool_id, source_type, investment_id, contributor_name, amount, contribution_date, note, account_id, account_name, post_to_account, created_by)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(poolId, ...vals, user.name).run()).meta.last_row_id;
+    }
+    const ref = 'INV-CONTRIB-' + id;
+    if (c.post_to_account) {
+      const accRes = await invAccount(env, c.account_id, true);
+      const entryId = await invPostEntry(env, user, { existingId: old ? old.acc_entry_id : null,
+        day: c.contribution_date, type: 'in', categoryName: 'Investment capital', kind: 'capital',
+        amount: c.amount, account: accRes.account, person: c.contributor_name, ref,
+        note: `Investment contribution — pool: ${poolName}${c.note ? '. ' + c.note : ''}` });
+      await D.prepare('UPDATE pool_contributions SET account_id=?, account_name=?, acc_entry_id=? WHERE id=?')
+        .bind(accRes.account.id, accRes.account.name, entryId, id).run();
+    } else {
+      await invDeleteEntry(env, old ? old.acc_entry_id : null, ref);
+      await D.prepare('UPDATE pool_contributions SET acc_entry_id=NULL WHERE id=?').bind(id).run();
+    }
+  }
 }
 async function investmentsApi(req, env, parts, m, url, user) {
   const D = env.DB;
@@ -2606,9 +2751,7 @@ async function investmentsApi(req, env, parts, m, url, user) {
       const r = await D.prepare('INSERT INTO funding_pools (name, status, note, created_by) VALUES (?,?,?,?)')
         .bind(name, status, str(body.note, 1000), user.name).run();
       const id = r.meta.last_row_id;
-      await D.batch(cv.value.map(c => D.prepare(`INSERT INTO pool_contributions
-        (pool_id, source_type, investment_id, contributor_name, amount, contribution_date, note, created_by) VALUES (?,?,?,?,?,?,?,?)`)
-        .bind(id, c.source_type, c.investment_id, c.contributor_name, c.amount, c.contribution_date, c.note, user.name)));
+      await invSaveContributions(env, user, id, name, cv.value);
       await audit(env, user, 'ADD', 'investments', 'pool-' + id, `${name}, funding ${cv.total}`);
       return json({ ok: true, id });
     }
@@ -2635,14 +2778,9 @@ async function investmentsApi(req, env, parts, m, url, user) {
         const spent = await D.prepare('SELECT COALESCE(SUM(qty * unit_cost),0) AS v FROM purchase_lots WHERE pool_id = ?').bind(poolId).first();
         if (cv.total < spent.v) return bad(`Pool funding cannot be less than goods already bought (${spent.v}).`);
         const status = ['active', 'paused', 'closed'].includes(body.status) ? body.status : pool.status;
-        await D.batch([
-          D.prepare('UPDATE funding_pools SET name=?, status=?, note=?, updated_at=CURRENT_TIMESTAMP WHERE id=?')
-            .bind(name, status, str(body.note ?? pool.note, 1000), poolId),
-          D.prepare('DELETE FROM pool_contributions WHERE pool_id = ?').bind(poolId),
-          ...cv.value.map(c => D.prepare(`INSERT INTO pool_contributions
-            (pool_id, source_type, investment_id, contributor_name, amount, contribution_date, note, created_by) VALUES (?,?,?,?,?,?,?,?)`)
-            .bind(poolId, c.source_type, c.investment_id, c.contributor_name, c.amount, c.contribution_date, c.note, user.name))
-        ]);
+        await D.prepare('UPDATE funding_pools SET name=?, status=?, note=?, updated_at=CURRENT_TIMESTAMP WHERE id=?')
+          .bind(name, status, str(body.note ?? pool.note, 1000), poolId).run();
+        await invSaveContributions(env, user, poolId, name, cv.value);
         await audit(env, user, 'EDIT', 'investments', 'pool-' + poolId, `${name}, funding ${cv.total}, status ${status}`);
         return json({ ok: true });
       }
@@ -2650,6 +2788,8 @@ async function investmentsApi(req, env, parts, m, url, user) {
         const used = await D.prepare(`SELECT (SELECT COUNT(*) FROM purchase_lots WHERE pool_id = ?) +
           (SELECT COUNT(*) FROM pool_expenses WHERE pool_id = ?) + (SELECT COUNT(*) FROM lot_allocations WHERE pool_id = ?) AS n`).bind(poolId, poolId, poolId).first();
         if (used.n) return bad('This pool has lots, expenses or allocations. Close it instead of deleting.');
+        const contribs = (await D.prepare('SELECT id, acc_entry_id FROM pool_contributions WHERE pool_id = ?').bind(poolId).all()).results;
+        for (const c of contribs) await invDeleteEntry(env, c.acc_entry_id, 'INV-CONTRIB-' + c.id);
         await D.batch([D.prepare('DELETE FROM pool_contributions WHERE pool_id = ?').bind(poolId),
           D.prepare('DELETE FROM funding_pools WHERE id = ?').bind(poolId)]);
         await audit(env, user, 'DELETE', 'investments', 'pool-' + poolId, pool.name);
@@ -2759,12 +2899,31 @@ async function investmentsApi(req, env, parts, m, url, user) {
       if (m === 'POST') {
         const amount = Math.round(Number(body.amount) || 0), day = str(body.day, 10);
         if (amount <= 0 || !invDayOk(day)) return bad('Enter expense amount and date.');
-        const r = await D.prepare('INSERT INTO pool_expenses (pool_id, day, category, amount, note, created_by) VALUES (?,?,?,?,?,?)')
-          .bind(poolId, day, str(body.category, 80) || 'Direct expense', amount, str(body.note, 500), user.name).run();
-        await audit(env, user, 'ADD', 'investments', 'pool-' + poolId, `Direct expense ${amount}: ${str(body.category, 80)}`);
-        return json({ ok: true, id: r.meta.last_row_id });
+        // UI defaults posting ON; API callers that send no account/post flag keep
+        // the old ledger-only behaviour, so nothing is backfilled by accident.
+        const post = invBool(body.post_to_account, !!body.account_id);
+        const accRes = await invAccount(env, body.account_id, post);
+        if (accRes.error) return bad(accRes.error);
+        const category = str(body.category, 80) || 'Direct expense', note = str(body.note, 500);
+        const r = await D.prepare(`INSERT INTO pool_expenses
+          (pool_id, day, category, amount, note, account_id, account_name, post_to_account, created_by) VALUES (?,?,?,?,?,?,?,?,?)`)
+          .bind(poolId, day, category, amount, note, accRes.account ? accRes.account.id : null,
+            accRes.account ? accRes.account.name : '', post ? 1 : 0, user.name).run();
+        const expIdNew = r.meta.last_row_id;
+        let entryId = null;
+        if (post) {
+          entryId = await invPostEntry(env, user, { day, type: 'out', categoryName: category, kind: 'expense',
+            amount, account: accRes.account, person: '', ref: 'INV-EXPENSE-' + expIdNew,
+            note: `Direct pool expense — pool: ${pool.name}${note ? '. ' + note : ''}` });
+          await D.prepare('UPDATE pool_expenses SET acc_entry_id=? WHERE id=?').bind(entryId, expIdNew).run();
+        }
+        await audit(env, user, 'ADD', 'investments', 'pool-' + poolId, `Direct expense ${amount}: ${category}${entryId ? ', posted TX-' + entryId : ', not posted'}`);
+        return json({ ok: true, id: expIdNew, acc_entry_id: entryId });
       }
       if (m === 'DELETE' && expId) {
+        const exp = await D.prepare('SELECT * FROM pool_expenses WHERE id = ? AND pool_id = ?').bind(expId, poolId).first();
+        if (!exp) return bad('Expense not found.', 404);
+        await invDeleteEntry(env, exp.acc_entry_id, 'INV-EXPENSE-' + expId);
         await D.prepare('DELETE FROM pool_expenses WHERE id = ? AND pool_id = ?').bind(expId, poolId).run();
         await audit(env, user, 'DELETE', 'investments', 'pool-' + poolId, `Deleted direct expense ${expId}`);
         return json({ ok: true });
@@ -2788,6 +2947,17 @@ async function investmentsApi(req, env, parts, m, url, user) {
       await D.prepare(`UPDATE investments SET investor_name=?, phone=?, capital=?, profit_pct=?, loss_pct=?, start_date=?, status=?, note=?,
         updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(v.value.investor_name, v.value.phone, v.value.capital, v.value.profit_pct,
         v.value.loss_pct, v.value.start_date, v.value.status, v.value.note, invId).run();
+      if (v.value.investor_name !== inv.investor_name) {
+        await D.batch([
+          D.prepare('UPDATE pool_contributions SET contributor_name=? WHERE investment_id=?').bind(v.value.investor_name, invId),
+          D.prepare(`UPDATE acc_entries SET person=?, updated_by=?, updated_at=CURRENT_TIMESTAMP
+            WHERE source='investment' AND ref IN (SELECT 'INV-CONTRIB-' || id FROM pool_contributions WHERE investment_id=?)`)
+            .bind(v.value.investor_name, user.name, invId),
+          D.prepare(`UPDATE acc_entries SET person=?, updated_by=?, updated_at=CURRENT_TIMESTAMP
+            WHERE source='investment' AND ref IN (SELECT 'INV-PAYOUT-' || id FROM investment_payouts WHERE investment_id=?)`)
+            .bind(v.value.investor_name, user.name, invId)
+        ]);
+      }
       await audit(env, user, 'EDIT', 'investments', invId, `${v.value.investor_name}, capital ${v.value.capital}, profit ${v.value.profit_pct}%, loss ${v.value.loss_pct}%`);
       return json({ ok: true });
     }
@@ -2805,32 +2975,49 @@ async function investmentsApi(req, env, parts, m, url, user) {
     if (m === 'POST') {
       const amount = Math.round(Number(body.amount) || 0), day = str(body.day, 10);
       if (amount <= 0 || !invDayOk(day)) return bad('Enter payout amount and date.');
-      let account = null;
-      if (body.account_id) {
-        account = await D.prepare('SELECT id, name FROM acc_accounts WHERE id = ?').bind(int(body.account_id)).first();
-        if (!account) return bad('Choose a valid account.');
-      }
-      let poolId = null;
+      const post = invBool(body.post_to_account, true);
+      const accRes = await invAccount(env, body.account_id, post);
+      if (accRes.error) return bad(accRes.error);
+      const account = accRes.account;
+      let poolId = null, poolName = '';
       if (body.pool_id) {
-        const pool = await D.prepare('SELECT id FROM funding_pools WHERE id = ?').bind(int(body.pool_id)).first();
+        const pool = await D.prepare('SELECT id, name FROM funding_pools WHERE id = ?').bind(int(body.pool_id)).first();
         if (!pool) return bad('Choose a valid pool.');
-        poolId = pool.id;
+        poolId = pool.id; poolName = pool.name;
       }
       let settlementId = null;
       if (body.settlement_id) {
         const st = await D.prepare('SELECT id, pool_id FROM pool_settlements WHERE id = ?').bind(int(body.settlement_id)).first();
         if (!st) return bad('Choose a valid settlement.');
         settlementId = st.id; poolId = poolId || st.pool_id;
+        if (!poolName && poolId) {
+          const pool = await D.prepare('SELECT name FROM funding_pools WHERE id = ?').bind(poolId).first();
+          poolName = pool ? pool.name : '';
+        }
       }
+      const note = str(body.note, 500);
       const r = await D.prepare(`INSERT INTO investment_payouts
-        (investment_id, pool_id, settlement_id, day, amount, account_id, account_name, note, created_by) VALUES (?,?,?,?,?,?,?,?,?)`)
-        .bind(invId, poolId, settlementId, day, amount, account ? account.id : null, account ? account.name : str(body.account_name, 80),
-          str(body.note, 500), user.name).run();
-      await audit(env, user, 'ADD', 'investments', invId, `Payout ${amount} to ${inv.investor_name}`);
-      return json({ ok: true, id: r.meta.last_row_id,
-        note: 'Payout recorded in Investment only; it is not auto-posted to Cash book, to avoid double-counting profit.' });
+        (investment_id, pool_id, settlement_id, day, amount, account_id, account_name, post_to_account, note, created_by)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`)
+        .bind(invId, poolId, settlementId, day, amount, account ? account.id : null,
+          account ? account.name : str(body.account_name, 80), post ? 1 : 0, note, user.name).run();
+      const payoutId = r.meta.last_row_id;
+      let entryId = null;
+      if (post) {
+        entryId = await invPostEntry(env, user, { day, type: 'out', categoryName: 'Investment profit payout', kind: 'payout',
+          amount, account, person: inv.investor_name, ref: 'INV-PAYOUT-' + payoutId,
+          note: `Investment profit payout${poolName ? ' — pool: ' + poolName : ''}${note ? '. ' + note : ''}` });
+        await D.prepare('UPDATE investment_payouts SET acc_entry_id=? WHERE id=?').bind(entryId, payoutId).run();
+      }
+      await audit(env, user, 'ADD', 'investments', invId, `Payout ${amount} to ${inv.investor_name}${entryId ? ', posted TX-' + entryId : ', not posted'}`);
+      return json({ ok: true, id: payoutId, acc_entry_id: entryId,
+        note: entryId ? `Payout posted to ${account.name} in Accounts/Cash book (TX-${entryId}).`
+          : 'Payout recorded in Investment only (posting was turned off).' });
     }
     if (m === 'DELETE' && payId) {
+      const payout = await D.prepare('SELECT * FROM investment_payouts WHERE id = ? AND investment_id = ?').bind(payId, invId).first();
+      if (!payout) return bad('Payout not found.', 404);
+      await invDeleteEntry(env, payout.acc_entry_id, 'INV-PAYOUT-' + payId);
       await D.prepare('DELETE FROM investment_payouts WHERE id = ? AND investment_id = ?').bind(payId, invId).run();
       await audit(env, user, 'DELETE', 'investments', invId, `Deleted payout ${payId}`);
       return json({ ok: true });
@@ -3383,10 +3570,10 @@ async function runCheckup(env) {
     if (e.type === 'transfer') {
       if (!e.to_account_id || e.to_account_id === e.account_id) add('error', 'cashbook', `TX-${e.id}: transfer to the same account`, `${e.day} · ${tk(e.amount)}. A transfer must go from one account to a different one.`, 'Open the entry and choose the right To account.', { entries: [e.id] });
     } else if (!c) add('error', 'cashbook', `TX-${e.id}: no category`, `${e.day} · ${tk(e.amount)} · ${e.note || ''}. It is left out of profit and the category totals.`, 'Open the entry and choose a category.', { entries: [e.id] });
-    else if ((c.kind === 'capital' || c.kind === 'payout') && !e.partner_id) add('error', 'shareholders', `TX-${e.id}: ${c.name} without a shareholder`,
+    else if ((c.kind === 'capital' || c.kind === 'payout') && !e.partner_id && e.source !== 'investment') add('error', 'shareholders', `TX-${e.id}: ${c.name} without a shareholder`,
       `${e.day} · ${tk(e.amount)}. Nobody’s balance includes it, so the shareholder totals are off.`, 'Open the entry and choose the shareholder.', { entries: [e.id] });
     if (e.day > today) add('warn', 'cashbook', `TX-${e.id}: date is in the future (${e.day})`, `${tk(e.amount)} · ${e.note || ''}`, 'Open the entry and fix the date.', { entries: [e.id] });
-    if (e.source !== 'order' && e.amount > 0) {
+    if (e.source !== 'order' && e.source !== 'investment' && e.amount > 0) {
       const key = [e.day, e.type, e.amount, e.account_id, e.category_id, (e.note || '').trim(), (e.person || '').trim()].join('|');
       if (seen[key]) add('warn', 'cashbook', `TX-${seen[key]} and TX-${e.id} look like the same entry twice`, `${e.day} · ${tk(e.amount)} · ${e.note || e.person || ''}`, 'If it was entered twice, delete one of them.', { entries: [seen[key], e.id] });
       else seen[key] = e.id;

@@ -216,7 +216,7 @@
           <td class="r">${money(i.capital)}</td><td class="r">${money(i.summary.contributedToPools)}</td><td class="r">${money(i.summary.unallocatedCapital)}</td>
           <td>Profit ${i.profit_pct}%<br>Loss ${i.loss_pct}%</td><td class="r">${invSigned(i.summary.attributableNet)}</td>
           <td class="r"><b>${money(i.summary.profitDue)}</b></td><td class="r">${money(i.summary.lossBorne)}</td>
-          <td class="r"><a class="btn ghost sm" href="#investments/investor/${i.id}">Statement</a></td></tr>`).join('')}</tbody></table></div>`
+          <td class="r noprint">${write ? `<button class="btn ghost sm" data-inv-edit="${i.id}">Edit</button> ` : ''}<a class="btn ghost sm" href="#investments/investor/${i.id}">Statement</a></td></tr>`).join('')}</tbody></table></div>`
         : '<p class="empty">No investor yet. Add an investor first, then create a purchase pool.</p>'}</section>
       <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Purchase pools / batches</h2></div>
         ${d.pools.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Pool</th><th>Funding</th><th class="r">Total funding</th><th class="r">Spent on goods</th><th class="r">Unspent</th><th class="r">Unsold stock</th><th class="r">Realized net</th><th class="r">Unsettled net</th><th></th></tr></thead><tbody>
@@ -224,7 +224,7 @@
           <td>${p.contributions.map(c => `${esc(c.contributor_name)} ${money(c.amount)} (${c.funding_pct}%)`).join('<br>')}</td>
           <td class="r">${money(p.summary.totalFunding)}</td><td class="r">${money(p.summary.spentOnGoods)}</td><td class="r">${money(p.summary.unspent)}</td>
           <td class="r">${money(p.summary.unsoldCost)}</td><td class="r"><b>${invSigned(p.summary.realizedNet)}</b></td><td class="r">${invSigned(p.summary.unsettledNet)}</td>
-          <td class="r"><a class="btn ghost sm" href="#investments/pool/${p.id}">Open</a></td></tr>`).join('')}</tbody></table></div>`
+          <td class="r noprint">${write ? `<button class="btn ghost sm" data-pool-edit="${p.id}">Edit</button> ` : ''}<a class="btn ghost sm" href="#investments/pool/${p.id}">Open</a></td></tr>`).join('')}</tbody></table></div>`
         : '<p class="empty">No purchase pool yet.</p>'}</section>
       <dialog class="adlg wide" id="invDlg"></dialog></div>`;
     if (!write) return;
@@ -234,6 +234,8 @@
       try { const r = await api('investments/sync', { method: 'POST', body: {} }); toast(`${r.allocations} allocations from ${r.orders} orders`); route(); }
       catch (err) { e.target.disabled = false; fail(err); }
     };
+    document.querySelectorAll('[data-inv-edit]').forEach(b => b.onclick = () => invInvestorForm(d.investments.find(i => i.id === Number(b.dataset.invEdit))));
+    document.querySelectorAll('[data-pool-edit]').forEach(b => b.onclick = () => invPoolForm(d.pools.find(p => p.id === Number(b.dataset.poolEdit)), d.investments, d.accounts));
     $('#invNewInvestor').onclick = () => invInvestorForm(null);
     $('#invNewPool').onclick = () => invPoolForm(null, d.investments, d.accounts);
   }
@@ -268,7 +270,11 @@
   }
   function invContributionRow(investments, accounts, c) {
     c = c || { source_type: 'investor', amount: '', contribution_date: invToday(), contributor_name: 'Own capital' };
-    const post = c.post_to_account != null ? !!Number(c.post_to_account) : c.source_type !== 'own';
+    // Old entries (before account posting existed) have no linked Cash book entry:
+    // default posting ON for investor money so editing/saving posts it exactly once.
+    const post = c.acc_entry_id ? !!Number(c.post_to_account)
+      : c.source_type !== 'own' ? true
+      : c.post_to_account != null ? !!Number(c.post_to_account) : false;
     return `<div class="inv-contrib card" data-id="${c.id || ''}" style="padding:14px;margin-bottom:10px"><div class="g3">
       <label class="field"><span>Source</span><select data-k="source_type"><option value="investor" ${c.source_type === 'investor' ? 'selected' : ''}>Investor</option><option value="own" ${c.source_type === 'own' ? 'selected' : ''}>Own capital</option></select></label>
       <label class="field"><span>Investor</span><select data-k="investment_id"><option value="">Choose investor</option>${investments.map(i => `<option value="${i.id}" ${c.investment_id === i.id ? 'selected' : ''}>${esc(i.investor_name)} — capital ${money(i.capital)}, unallocated ${money(i.summary.unallocatedCapital)}</option>`).join('')}</select></label>
@@ -278,7 +284,7 @@
       <label class="field"><span>Note</span><input data-k="note" value="${esc(c.note || '')}"></label>
       <label class="field"><span>Account (taka joma hobe)</span><select data-k="account_id">${invAccountOptions(accounts, c.account_id)}</select></label>
       <label class="field"><span>Accounts posting</span><span><input type="checkbox" data-k="post_to_account" ${post ? 'checked' : ''}> Post to account/Cash book</span>
-      <small class="muted">Investor money: keep ON. Own capital: already in account / do not post again — keep OFF unless new own money enters.</small></label>
+      <small class="muted">Investor money: keep ON${c.id && !c.acc_entry_id && c.source_type !== 'own' ? ' — this old entry is not in Accounts yet; saving will post it once' : ''}. Own capital: already in account / do not post again — keep OFF unless new own money enters.</small></label>
       <label class="field"><span>Status</span><span>${invPostStatus(c)}</span></label></div>
       <button type="button" class="btn ghost sm inv-remove-contrib">Remove</button></div>`;
   }
@@ -375,9 +381,13 @@
       <div class="g2">
       <section class="card"><div class="card-head"><h2>Direct pool expenses</h2>${write ? '<button class="btn primary sm noprint" id="invAddExpense">+ Expense</button>' : ''}</div>
         <p class="muted small">Only direct expenses for this pool. Do not add courier/COD again; those are allocated from orders automatically.</p>
-        ${p.expenses.length ? `<div class="tbl-scroll"><table class="tbl"><tbody>${p.expenses.map(e => `<tr><td>${esc(e.day)}<br><b>${esc(e.category)}</b><br><span class="muted small">${esc(e.note || '')}</span><br>${invPostStatus(e)}</td><td class="r">${money(e.amount)}</td><td class="r noprint">${write ? `<button class="btn ghost sm" data-exp-del="${e.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No direct expense.</p>'}</section>
+        ${p.expenses.length ? `<div class="tbl-scroll"><table class="tbl"><tbody>${p.expenses.map(e => `<tr><td>${esc(e.day)}<br><b>${esc(e.category)}</b><br><span class="muted small">${esc(e.note || '')}</span><br>${invPostStatus(e)}</td><td class="r">${money(e.amount)}</td><td class="r noprint">${write ? `<button class="btn ghost sm" data-exp-edit="${e.id}">Edit</button> <button class="btn ghost sm" data-exp-del="${e.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No direct expense.</p>'}</section>
       <section class="card"><h2>Settlement snapshots</h2><p class="muted small">A settled period is locked in a snapshot so the same profit is not shared twice. Later profit stays unsettled until the next settlement.</p>
-        ${p.settlements.length ? p.settlements.map(x => `<div class="card" style="padding:14px"><b>To ${esc(x.period_end)}</b> · pool net ${invSigned(x.pool_net)}<br><span class="muted small">${esc(x.note || '')}</span>
+        ${p.settlements.length ? p.settlements.map((x, xi) => `<div class="card" style="padding:14px"><b>To ${esc(x.period_end)}</b> · pool net ${invSigned(x.pool_net)}<br><span class="muted small">${esc(x.note || '')}</span>
+          ${write ? (xi === 0
+            ? (x.payout_count ? `<p class="muted small noprint">Locked: ${x.payout_count} payout(s) linked to this settlement. Delete/unlink those payouts first.</p>`
+              : `<p class="noprint"><button class="btn ghost sm" data-settle-del="${x.id}">Delete settlement snapshot</button> <span class="muted small">Latest only — use if settled by mistake; contributions unlock after deletion.</span></p>`)
+            : '<p class="muted small noprint">Locked: only the latest settlement can be deleted.</p>') : ''}
           <div class="tbl-scroll"><table class="tbl"><tbody>${x.lines.map(l => `<tr><td>${esc(l.contributor_name)}</td><td class="r">Attributable ${invSigned(l.attributable_net)}</td><td class="r"><b>Share ${invSigned(l.share_amount)}</b></td></tr>`).join('')}</tbody></table></div></div>`).join('')
         : '<p class="muted">No settlement yet.</p>'}</section></div>
       <dialog class="adlg wide" id="invDlg"></dialog></div>`;
@@ -392,6 +402,12 @@
       const delLot = e.target.closest('[data-lot-del]');
       if (delLot && confirm('Delete this lot and its non-delivered allocations?')) {
         try { await api(`investments/pools/${p.id}/lots/${delLot.dataset.lotDel}`, { method: 'DELETE' }); toast('Lot deleted'); route(); } catch (err) { fail(err); }
+      }
+      const editExp = e.target.closest('[data-exp-edit]');
+      if (editExp) return invExpenseForm(p, d.accounts, p.expenses.find(x => x.id === Number(editExp.dataset.expEdit)));
+      const delSettle = e.target.closest('[data-settle-del]');
+      if (delSettle && confirm('Delete this settlement snapshot? The period becomes unsettled again and pool contributions unlock. Payouts linked to it block deletion.')) {
+        try { await api(`investments/pools/${p.id}/settlements/${delSettle.dataset.settleDel}`, { method: 'DELETE' }); toast('Settlement snapshot deleted'); route(); } catch (err) { fail(err); }
       }
       const delExp = e.target.closest('[data-exp-del]');
       if (delExp && confirm('Delete this direct expense?')) {
@@ -442,22 +458,28 @@
       } catch (err) { fail(err); }
     };
   }
-  function invExpenseForm(pool, accounts) {
-    const dlg = invDlg(`<div class="adlg-head"><div><h2>Direct pool expense</h2><p class="muted">Only expenses directly for this pool. Courier and COD fee are already allocated from orders.</p></div><button class="btn ghost sm" data-x>Close</button></div>
+  function invExpenseForm(pool, accounts, expense) {
+    const post = expense ? (!!Number(expense.post_to_account) || !expense.acc_entry_id) : true;
+    const dlg = invDlg(`<div class="adlg-head"><div><h2>${expense ? 'Edit direct pool expense' : 'Direct pool expense'}</h2><p class="muted">Only expenses directly for this pool. Courier and COD fee are already allocated from orders.</p></div><button class="btn ghost sm" data-x>Close</button></div>
       <form id="invExpenseF"><div class="g2">
-      <label class="field"><span>Date</span><input name="day" type="date" required value="${invToday()}"></label>
-      <label class="field"><span>Category</span><input name="category" required placeholder="e.g. Transport, packaging"></label>
-      <label class="field"><span>Amount (BDT)</span><input name="amount" type="number" min="1" step="1" required></label>
-      <label class="field"><span>Paid from account</span><select name="account_id">${invAccountOptions(accounts)}</select></label></div>
-      <label class="field"><span>Accounts posting</span><span><input type="checkbox" name="post_to_account" checked> Post to account/Cash book</span>
+      <label class="field"><span>Date</span><input name="day" type="date" required value="${expense ? esc(expense.day) : invToday()}"></label>
+      <label class="field"><span>Category</span><input name="category" required placeholder="e.g. Transport, packaging" value="${esc(expense ? expense.category : '')}"></label>
+      <label class="field"><span>Amount (BDT)</span><input name="amount" type="number" min="1" step="1" required value="${expense ? expense.amount : ''}"></label>
+      <label class="field"><span>Paid from account</span><select name="account_id">${invAccountOptions(accounts, expense ? expense.account_id : null)}</select></label></div>
+      <label class="field"><span>Accounts posting</span><span><input type="checkbox" name="post_to_account" ${post ? 'checked' : ''}> Post to account/Cash book</span>
+      ${expense ? `<small class="muted">${expense.acc_entry_id ? 'Editing updates the same linked Cash book entry — no duplicate.' : 'This expense is not in Accounts yet; saving with posting ON adds it once.'}</small>` : ''}
       <small class="muted">Keep ON so the khoroch leaves the account. Turn OFF only if this expense is already entered in Accounts — do not enter it twice.</small></label>
-      <label class="field"><span>Note</span><input name="note"></label><button class="btn primary" type="submit">Save expense</button></form>`);
+      <label class="field"><span>Note</span><input name="note" value="${esc(expense ? expense.note : '')}"></label><button class="btn primary" type="submit">Save expense</button></form>`);
     $('#invExpenseF').onsubmit = async e => {
       e.preventDefault();
       const body = Object.fromEntries(new FormData(e.target).entries()); body.amount = Number(body.amount);
       body.account_id = body.account_id ? Number(body.account_id) : null;
       body.post_to_account = e.target.post_to_account.checked;
-      try { await api(`investments/pools/${pool.id}/expenses`, { method: 'POST', body }); dlg.close(); toast('Expense saved'); route(); }
+      try {
+        if (expense) await api(`investments/pools/${pool.id}/expenses/${expense.id}`, { method: 'PUT', body });
+        else await api(`investments/pools/${pool.id}/expenses`, { method: 'POST', body });
+        dlg.close(); toast('Expense saved'); route();
+      }
       catch (err) { fail(err); }
     };
   }
@@ -481,35 +503,39 @@
           <td class="r">${invSigned(p.pool_net)}</td><td class="r">${invSigned(p.attributable_net)}</td><td class="r"><b>${invSigned(p.share_amount)}</b></td></tr>`).join('')}</tbody></table></div>`
         : '<p class="muted">This investor has not contributed to a pool yet.</p>'}
         <h3>Payout ledger</h3>
-        <p class="muted small">Payouts post to Accounts/Cash book by default as <b>Investment profit payout</b> khoroch, so the account balance goes down. It is not counted as a profit expense again. Deleting a payout here also deletes its linked Cash book entry.</p>
+        <p class="muted small">Payouts post to Accounts/Cash book by default as <b>Investment profit payout</b> khoroch, so the account balance goes down. It is not counted as a profit expense again. Editing a payout updates the same linked Cash book entry; deleting it also deletes that entry.</p>
         ${i.payouts.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Date</th><th>Account</th><th>Note</th><th class="r">Amount</th><th></th></tr></thead><tbody>
         ${i.payouts.map(p => `<tr><td>${esc(p.day)}</td><td>${esc(p.posted_account_name || p.account_name || '—')}<br>${invPostStatus(p)}</td><td>${esc(p.note || '')}${p.settlement_id ? ' · settlement #' + p.settlement_id : ''}</td><td class="r">${money(p.amount)}</td>
-          <td class="r noprint">${write ? `<button class="btn ghost sm" data-pay-del="${p.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
+          <td class="r noprint">${write ? `<button class="btn ghost sm" data-pay-edit="${p.id}">Edit</button> <button class="btn ghost sm" data-pay-del="${p.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
         : '<p class="muted">No payout recorded.</p>'}</section>
       <dialog class="adlg wide" id="invDlg"></dialog></div>`;
     if (!write) return;
     $('#invEditInvestor').onclick = () => invInvestorForm(i);
     $('#invAddPayout').onclick = () => invPayoutForm(i, d.pools, d.accounts);
     $('#main .vroot').addEventListener('click', async e => {
+      const edit = e.target.closest('[data-pay-edit]');
+      if (edit) return invPayoutForm(i, d.pools, d.accounts, i.payouts.find(p => p.id === Number(edit.dataset.payEdit)));
       const del = e.target.closest('[data-pay-del]');
       if (del && confirm('Delete this payout record and its linked Cash book entry?')) {
         try { await api(`investments/${i.id}/payouts/${del.dataset.payDel}`, { method: 'DELETE' }); toast('Payout deleted'); route(); } catch (err) { fail(err); }
       }
     });
   }
-  function invPayoutForm(inv, pools, accounts) {
-    const myPools = pools.filter(p => p.contributions.some(c => c.investment_id === inv.id));
-    const settlements = myPools.flatMap(p => p.settlements.map(x => ({ ...x, pool_name: p.name })));
-    const dlg = invDlg(`<div class="adlg-head"><div><h2>Record payout</h2><p class="muted">Profit due now: ${money(inv.summary.profitDue)}. This ledger prevents paying the same profit twice.</p></div><button class="btn ghost sm" data-x>Close</button></div>
+  function invPayoutForm(inv, pools, accounts, payout) {
+    const myPools = pools.filter(p => p.contributions.some(c => c.investment_id === inv.id) || (payout && p.id === payout.pool_id));
+    const settlements = pools.flatMap(p => p.settlements.map(x => ({ ...x, pool_name: p.name })))
+      .filter(x => myPools.some(p => p.id === x.pool_id) || (payout && x.id === payout.settlement_id));
+    const post = payout ? (!!Number(payout.post_to_account) || !payout.acc_entry_id) : true;
+    const dlg = invDlg(`<div class="adlg-head"><div><h2>${payout ? 'Edit payout' : 'Record payout'}</h2><p class="muted">Profit due now: ${money(inv.summary.profitDue)}. This ledger prevents paying the same profit twice.${payout ? (payout.acc_entry_id ? ' Editing updates the same linked Cash book entry — no duplicate.' : ' This payout is not in Accounts yet; saving with posting ON adds it once.') : ''}</p></div><button class="btn ghost sm" data-x>Close</button></div>
       <form id="invPayoutF"><div class="g2">
-      <label class="field"><span>Date</span><input name="day" type="date" required value="${invToday()}"></label>
-      <label class="field"><span>Amount (BDT)</span><input name="amount" type="number" min="1" step="1" required></label>
-      <label class="field"><span>Pool (optional)</span><select name="pool_id"><option value="">Not linked</option>${myPools.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
-      <label class="field"><span>Settlement (optional)</span><select name="settlement_id"><option value="">Not linked</option>${settlements.map(x => `<option value="${x.id}">${esc(x.pool_name)} to ${esc(x.period_end)}</option>`).join('')}</select></label>
-      <label class="field"><span>Paid from account</span><select name="account_id">${invAccountOptions(accounts)}</select></label></div>
-      <label class="field"><span>Accounts posting</span><span><input type="checkbox" name="post_to_account" checked> Post to account/Cash book</span>
+      <label class="field"><span>Date</span><input name="day" type="date" required value="${payout ? esc(payout.day) : invToday()}"></label>
+      <label class="field"><span>Amount (BDT)</span><input name="amount" type="number" min="1" step="1" required value="${payout ? payout.amount : ''}"></label>
+      <label class="field"><span>Pool (optional)</span><select name="pool_id"><option value="">Not linked</option>${myPools.map(p => `<option value="${p.id}" ${payout && payout.pool_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>Settlement (optional)</span><select name="settlement_id"><option value="">Not linked</option>${settlements.map(x => `<option value="${x.id}" ${payout && payout.settlement_id === x.id ? 'selected' : ''}>${esc(x.pool_name)} to ${esc(x.period_end)}</option>`).join('')}</select></label>
+      <label class="field"><span>Paid from account</span><select name="account_id">${invAccountOptions(accounts, payout ? payout.account_id : null)}</select></label></div>
+      <label class="field"><span>Accounts posting</span><span><input type="checkbox" name="post_to_account" ${post ? 'checked' : ''}> Post to account/Cash book</span>
       <small class="muted">Keep ON so the payout khoroch leaves the account. Turn OFF only explicitly, if this payout is already entered in Accounts.</small></label>
-      <label class="field"><span>Note</span><input name="note"></label>
+      <label class="field"><span>Note</span><input name="note" value="${esc(payout ? payout.note : '')}"></label>
       <button class="btn primary" type="submit">Save payout</button></form>`);
     $('#invPayoutF').onsubmit = async e => {
       e.preventDefault();
@@ -519,7 +545,11 @@
       body.settlement_id = body.settlement_id ? Number(body.settlement_id) : null;
       body.account_id = body.account_id ? Number(body.account_id) : null;
       body.post_to_account = e.target.post_to_account.checked;
-      try { const r = await api(`investments/${inv.id}/payouts`, { method: 'POST', body }); dlg.close(); toast(r.acc_entry_id ? 'Payout posted to Cash book' : 'Payout recorded (not posted)'); route(); }
+      try {
+        const r = payout ? await api(`investments/${inv.id}/payouts/${payout.id}`, { method: 'PUT', body })
+          : await api(`investments/${inv.id}/payouts`, { method: 'POST', body });
+        dlg.close(); toast(r.acc_entry_id ? 'Payout posted to Cash book' : 'Payout recorded (not posted)'); route();
+      }
       catch (err) { fail(err); }
     };
   }

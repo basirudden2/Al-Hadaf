@@ -46,6 +46,14 @@ async function call(path, method = 'GET', body) {
   assert.ok(res.ok, `${method} ${path} -> ${res.status}: ${JSON.stringify(data)}`);
   return data;
 }
+async function callRaw(path, method = 'GET', body) {
+  const res = await worker.fetch(new Request('https://local.test' + path, {
+    method,
+    headers: { 'x-admin': '1', 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  }), env, ctx);
+  return { status: res.status, ok: res.ok, data: await res.json().catch(() => null) };
+}
 const sql = (text, ...params) => sqlite.prepare(text).run(...params);
 const one = (text, ...params) => sqlite.prepare(text).get(...params);
 
@@ -237,5 +245,107 @@ assert.equal(posted[0].amount, 12000, 'contribution amount edit updates linked e
 assert.equal(invEntries().filter(e => e.ref === 'INV-CONTRIB-' + ownContrib4.id).length, 0, 'removed contribution deletes linked entry');
 await call(`/api/admin/investments/pools/${pool4.id}`, 'DELETE');
 assert.equal(invEntries().filter(e => e.person === 'Investor D').length, 0, 'pool delete removes linked entries');
+
+// ---- Editability regressions ----
+// Old-style contribution (created before account posting: post_to_account NULL,
+// no account, no linked entry) can be edited and posts exactly once.
+const eInv = await call('/api/admin/investments', 'POST', {
+  investor_name: 'Investor E', capital: 80000, profit_pct: 25, loss_pct: 100, start_date: '2026-01-01'
+});
+const pool5 = await call('/api/admin/investments/pools', 'POST', {
+  name: 'Pool 5', contributions: [
+    { source_type: 'investor', investment_id: eInv.id, amount: 30000, contribution_date: '2026-01-01', post_to_account: false },
+    { source_type: 'own', contributor_name: 'Own capital', amount: 20000, contribution_date: '2026-01-01' }
+  ]
+});
+sql('UPDATE pool_contributions SET post_to_account=NULL, account_id=NULL, account_name=NULL, acc_entry_id=NULL WHERE pool_id=? AND investment_id=?', pool5.id, eInv.id);
+data = await call('/api/admin/investments');
+let p5 = data.pools.find(p => p.id === pool5.id);
+const oldContrib = p5.contributions.find(c => c.investment_id === eInv.id);
+assert.equal(oldContrib.acc_entry_id, null);
+const pool5Body = () => ({ name: 'Pool 5', status: 'active', contributions: p5.contributions.map(c => ({
+  id: c.id, source_type: c.source_type, investment_id: c.investment_id, contributor_name: c.contributor_name,
+  amount: c.amount, contribution_date: c.contribution_date, note: c.note,
+  account_id: c.investment_id === eInv.id ? bkashAcc : cashAcc,
+  post_to_account: c.investment_id === eInv.id
+})) });
+await call(`/api/admin/investments/pools/${pool5.id}`, 'PUT', pool5Body());
+await call(`/api/admin/investments/pools/${pool5.id}`, 'PUT', pool5Body());
+posted = invEntries().filter(e => e.ref === 'INV-CONTRIB-' + oldContrib.id);
+assert.equal(posted.length, 1, 'old contribution edited to post must create exactly one Cash book entry');
+assert.deepEqual({ type: posted[0].type, amount: posted[0].amount, account_id: posted[0].account_id, kind: posted[0].kind },
+  { type: 'in', amount: 30000, account_id: bkashAcc, kind: 'capital' });
+data = await call('/api/admin/investments');
+p5 = data.pools.find(p => p.id === pool5.id);
+assert.equal(p5.contributions.find(c => c.investment_id === eInv.id).acc_entry_id, posted[0].id);
+
+// Expense edit: amount/category/day/account update the same linked entry;
+// posting OFF deletes it, ON re-posts once.
+const exp5 = await call(`/api/admin/investments/pools/${pool5.id}/expenses`, 'POST', {
+  day: '2026-01-05', category: 'Transport', amount: 500, account_id: cashAcc, post_to_account: true
+});
+const exp5Edited = await call(`/api/admin/investments/pools/${pool5.id}/expenses/${exp5.id}`, 'PUT', {
+  day: '2026-01-06', category: 'Packaging', amount: 700, note: 'boxes', account_id: bkashAcc, post_to_account: true
+});
+assert.equal(exp5Edited.acc_entry_id, exp5.acc_entry_id, 'expense edit must reuse the linked entry');
+posted = invEntries().filter(e => e.ref === 'INV-EXPENSE-' + exp5.id);
+assert.equal(posted.length, 1);
+assert.deepEqual({ day: posted[0].day, amount: posted[0].amount, account_id: posted[0].account_id, kind: posted[0].kind, category: posted[0].category },
+  { day: '2026-01-06', amount: 700, account_id: bkashAcc, kind: 'expense', category: 'Packaging' });
+await call(`/api/admin/investments/pools/${pool5.id}/expenses/${exp5.id}`, 'PUT', {
+  day: '2026-01-06', category: 'Packaging', amount: 700, note: 'boxes', account_id: bkashAcc, post_to_account: false
+});
+assert.equal(invEntries().filter(e => e.ref === 'INV-EXPENSE-' + exp5.id).length, 0, 'expense posting OFF deletes linked entry');
+await call(`/api/admin/investments/pools/${pool5.id}/expenses/${exp5.id}`, 'PUT', {
+  day: '2026-01-06', category: 'Packaging', amount: 700, note: 'boxes', account_id: bkashAcc, post_to_account: true
+});
+assert.equal(invEntries().filter(e => e.ref === 'INV-EXPENSE-' + exp5.id).length, 1, 'expense posting back ON re-posts once');
+
+// Payout edit: amount/day/account/note/pool/settlement update the same entry;
+// posting OFF deletes it, ON re-posts once; settlement/pool mismatch rejected.
+const payout3 = await call(`/api/admin/investments/${a.id}/payouts`, 'POST', {
+  day: '2026-02-03', amount: 200, account_id: cashAcc, post_to_account: true
+});
+const payout3Edited = await call(`/api/admin/investments/${a.id}/payouts/${payout3.id}`, 'PUT', {
+  day: '2026-02-04', amount: 250, note: 'corrected', account_id: bkashAcc, post_to_account: true,
+  pool_id: pool1.id, settlement_id: settlement.id
+});
+assert.equal(payout3Edited.acc_entry_id, payout3.acc_entry_id, 'payout edit must reuse the linked entry');
+posted = invEntries().filter(e => e.ref === 'INV-PAYOUT-' + payout3.id);
+assert.equal(posted.length, 1);
+assert.deepEqual({ day: posted[0].day, amount: posted[0].amount, account_id: posted[0].account_id, kind: posted[0].kind },
+  { day: '2026-02-04', amount: 250, account_id: bkashAcc, kind: 'payout' });
+assert.equal(one('SELECT pool_id, settlement_id, note FROM investment_payouts WHERE id=?', payout3.id).settlement_id, settlement.id);
+const mismatch = await callRaw(`/api/admin/investments/${a.id}/payouts/${payout3.id}`, 'PUT', {
+  day: '2026-02-04', amount: 250, account_id: bkashAcc, post_to_account: true, pool_id: pool2.id, settlement_id: settlement.id
+});
+assert.equal(mismatch.ok, false, 'settlement from another pool must be rejected');
+await call(`/api/admin/investments/${a.id}/payouts/${payout3.id}`, 'PUT', {
+  day: '2026-02-04', amount: 250, note: 'corrected', account_id: bkashAcc, post_to_account: false,
+  pool_id: pool1.id, settlement_id: settlement.id
+});
+assert.equal(invEntries().filter(e => e.ref === 'INV-PAYOUT-' + payout3.id).length, 0, 'payout posting OFF deletes linked entry');
+await call(`/api/admin/investments/${a.id}/payouts/${payout3.id}`, 'PUT', {
+  day: '2026-02-04', amount: 250, note: 'corrected', account_id: bkashAcc, post_to_account: true,
+  pool_id: pool1.id, settlement_id: settlement.id
+});
+assert.equal(invEntries().filter(e => e.ref === 'INV-PAYOUT-' + payout3.id).length, 1, 'payout posting back ON re-posts once');
+await call(`/api/admin/investments/${a.id}/payouts/${payout3.id}`, 'DELETE');
+
+// Settlement delete guards: payout-linked blocked; only latest deletable.
+const linkedDelete = await callRaw(`/api/admin/investments/pools/${pool1.id}/settlements/${settlement.id}`, 'DELETE');
+assert.equal(linkedDelete.ok, false, 'settlement with linked payouts must not delete');
+assert.match(linkedDelete.data.message, /linked payout/);
+const settle2a = await call(`/api/admin/investments/pools/${pool2.id}/settle`, 'POST', { period_end: '2026-01-31' });
+const settle2b = await call(`/api/admin/investments/pools/${pool2.id}/settle`, 'POST', { period_end: '2026-02-28' });
+const notLatest = await callRaw(`/api/admin/investments/pools/${pool2.id}/settlements/${settle2a.id}`, 'DELETE');
+assert.equal(notLatest.ok, false, 'non-latest settlement must not delete');
+assert.match(notLatest.data.message, /latest/);
+await call(`/api/admin/investments/pools/${pool2.id}/settlements/${settle2b.id}`, 'DELETE');
+assert.equal(one('SELECT COUNT(*) AS n FROM pool_settlement_lines WHERE settlement_id=?', settle2b.id).n, 0);
+await call(`/api/admin/investments/pools/${pool2.id}/settlements/${settle2a.id}`, 'DELETE');
+assert.equal(one('SELECT COUNT(*) AS n FROM pool_settlements WHERE pool_id=?', pool2.id).n, 0);
+assert.ok(one("SELECT COUNT(*) AS n FROM audit WHERE area='investments' AND action='DELETE' AND details LIKE 'Deleted settlement%'").n >= 2,
+  'settlement deletion must be audit-logged');
 
 console.log('investment pool tests passed');

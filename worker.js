@@ -147,7 +147,7 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS idx_lot_alloc_pool ON lot_allocations(pool_id, order_day, id)`,
   `CREATE TABLE IF NOT EXISTS pool_expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, pool_id INTEGER NOT NULL,
     day TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'Direct expense', amount INTEGER NOT NULL, note TEXT DEFAULT '',
-    created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP, account_id INTEGER, account_name TEXT DEFAULT '',
+    created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, account_id INTEGER, account_name TEXT DEFAULT '',
     post_to_account INTEGER DEFAULT 0, acc_entry_id INTEGER)`,
   `CREATE TABLE IF NOT EXISTS pool_settlements (id INTEGER PRIMARY KEY AUTOINCREMENT, pool_id INTEGER NOT NULL,
     period_start TEXT NOT NULL DEFAULT '', period_end TEXT NOT NULL, pool_net REAL NOT NULL DEFAULT 0,
@@ -157,7 +157,7 @@ const SCHEMA = [
     contribution_amount INTEGER NOT NULL, attributable_net REAL NOT NULL DEFAULT 0, share_amount REAL NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS investment_payouts (id INTEGER PRIMARY KEY AUTOINCREMENT, investment_id INTEGER NOT NULL, pool_id INTEGER, settlement_id INTEGER,
     day TEXT NOT NULL, amount INTEGER NOT NULL, account_id INTEGER, account_name TEXT DEFAULT '', note TEXT DEFAULT '',
-    created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP, post_to_account INTEGER DEFAULT 0, acc_entry_id INTEGER)`
+    created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, post_to_account INTEGER DEFAULT 0, acc_entry_id INTEGER)`
 ];
 // পুরনো ডাটাবেসে নতুন কলাম যোগ (আগে থেকে থাকলে এরর হয়, সেটা উপেক্ষা করা হয়)
 const MIGRATIONS = [
@@ -205,7 +205,9 @@ const MIGRATIONS = [
   `ALTER TABLE pool_expenses ADD COLUMN post_to_account INTEGER DEFAULT 0`,
   `ALTER TABLE pool_expenses ADD COLUMN acc_entry_id INTEGER`,
   `ALTER TABLE investment_payouts ADD COLUMN post_to_account INTEGER DEFAULT 0`,
-  `ALTER TABLE investment_payouts ADD COLUMN acc_entry_id INTEGER`
+  `ALTER TABLE investment_payouts ADD COLUMN acc_entry_id INTEGER`,
+  `ALTER TABLE pool_expenses ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP`,
+  `ALTER TABLE investment_payouts ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP`
 ];
 
 const DEFAULT_SHOP = {
@@ -2568,7 +2570,8 @@ async function investmentData(env) {
       ...poolExpenses.map(e => ({ day: e.day, net: -e.amount }))
     ];
     const poolSettlements = settlements.results.filter(x => x.pool_id === pool.id)
-      .map(x => ({ ...x, lines: settlementLines.results.filter(l => l.settlement_id === x.id) }));
+      .map(x => ({ ...x, lines: settlementLines.results.filter(l => l.settlement_id === x.id),
+        payout_count: payouts.results.filter(pay => pay.settlement_id === x.id).length }));
     const lastSettlement = poolSettlements.length ? poolSettlements.map(x => x.period_end).sort().slice(-1)[0] : '';
     const unsettledNet = invRound(events.filter(e => !lastSettlement || e.day > lastSettlement).reduce((sum, e) => sum + e.net, 0));
     const enrichedContribs = contribs.map(c => {
@@ -2834,6 +2837,22 @@ async function investmentsApi(req, env, parts, m, url, user) {
       await audit(env, user, 'ADD', 'investments', 'pool-' + poolId, `Settlement to ${periodEnd}: pool net ${poolNet}`);
       return json({ ok: true, id: sid, poolNet });
     }
+    if (parts[2] === 'settlements' && m === 'DELETE' && int(parts[3])) {
+      const sid = int(parts[3]);
+      const st = await D.prepare('SELECT * FROM pool_settlements WHERE id = ? AND pool_id = ?').bind(sid, poolId).first();
+      if (!st) return bad('Settlement not found.', 404);
+      const latest = await D.prepare(`SELECT id FROM pool_settlements WHERE pool_id = ?
+        ORDER BY period_end DESC, id DESC LIMIT 1`).bind(poolId).first();
+      if (!latest || latest.id !== sid)
+        return bad('Only the latest settlement snapshot can be deleted. Delete newer settlements first.');
+      const linked = await D.prepare('SELECT COUNT(*) AS n FROM investment_payouts WHERE settlement_id = ?').bind(sid).first();
+      if (linked.n) return bad(`This settlement has ${linked.n} linked payout(s). Delete or unlink those payouts first.`);
+      await D.batch([D.prepare('DELETE FROM pool_settlement_lines WHERE settlement_id = ?').bind(sid),
+        D.prepare('DELETE FROM pool_settlements WHERE id = ? AND pool_id = ?').bind(sid, poolId)]);
+      await audit(env, user, 'DELETE', 'investments', 'pool-' + poolId,
+        `Deleted settlement snapshot to ${st.period_end} (pool net ${st.pool_net})`);
+      return json({ ok: true });
+    }
     if (parts[2] === 'lots') {
       const lotId = int(parts[3]);
       if (m === 'DELETE' && lotId) {
@@ -2896,29 +2915,48 @@ async function investmentsApi(req, env, parts, m, url, user) {
     }
     if (parts[2] === 'expenses') {
       const expId = int(parts[3]);
-      if (m === 'POST') {
-        const amount = Math.round(Number(body.amount) || 0), day = str(body.day, 10);
+      if (m === 'POST' || (m === 'PUT' && expId)) {
+        const old = expId ? await D.prepare('SELECT * FROM pool_expenses WHERE id = ? AND pool_id = ?').bind(expId, poolId).first() : null;
+        if (expId && !old) return bad('Expense not found.', 404);
+        const amount = Math.round(Number(body.amount ?? (old && old.amount)) || 0);
+        const day = str(body.day ?? (old && old.day), 10);
         if (amount <= 0 || !invDayOk(day)) return bad('Enter expense amount and date.');
-        // UI defaults posting ON; API callers that send no account/post flag keep
-        // the old ledger-only behaviour, so nothing is backfilled by accident.
-        const post = invBool(body.post_to_account, !!body.account_id);
-        const accRes = await invAccount(env, body.account_id, post);
+        // UI defaults posting ON. An old unposted expense edited with an account
+        // posts once; API callers sending no account/post flag on create keep the
+        // old ledger-only behaviour, so nothing is backfilled by accident.
+        const post = invBool(body.post_to_account,
+          old ? (!!old.post_to_account || (!old.acc_entry_id && !!body.account_id)) : !!body.account_id);
+        const accRes = await invAccount(env, body.account_id ?? (old && old.account_id), post);
         if (accRes.error) return bad(accRes.error);
-        const category = str(body.category, 80) || 'Direct expense', note = str(body.note, 500);
-        const r = await D.prepare(`INSERT INTO pool_expenses
-          (pool_id, day, category, amount, note, account_id, account_name, post_to_account, created_by) VALUES (?,?,?,?,?,?,?,?,?)`)
-          .bind(poolId, day, category, amount, note, accRes.account ? accRes.account.id : null,
-            accRes.account ? accRes.account.name : '', post ? 1 : 0, user.name).run();
-        const expIdNew = r.meta.last_row_id;
+        const category = str(body.category ?? (old && old.category), 80) || 'Direct expense';
+        const note = str(body.note ?? (old && old.note), 500);
+        const accountId = accRes.account ? accRes.account.id : null;
+        const accountName = accRes.account ? accRes.account.name : (old ? old.account_name || '' : '');
+        let id = expId;
+        if (old) {
+          await D.prepare(`UPDATE pool_expenses SET day=?, category=?, amount=?, note=?, account_id=?, account_name=?,
+            post_to_account=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND pool_id=?`)
+            .bind(day, category, amount, note, accountId, accountName, post ? 1 : 0, expId, poolId).run();
+        } else {
+          id = (await D.prepare(`INSERT INTO pool_expenses
+            (pool_id, day, category, amount, note, account_id, account_name, post_to_account, created_by) VALUES (?,?,?,?,?,?,?,?,?)`)
+            .bind(poolId, day, category, amount, note, accountId, accountName, post ? 1 : 0, user.name).run()).meta.last_row_id;
+        }
         let entryId = null;
         if (post) {
-          entryId = await invPostEntry(env, user, { day, type: 'out', categoryName: category, kind: 'expense',
-            amount, account: accRes.account, person: '', ref: 'INV-EXPENSE-' + expIdNew,
+          entryId = await invPostEntry(env, user, { existingId: old ? old.acc_entry_id : null,
+            day, type: 'out', categoryName: category, kind: 'expense',
+            amount, account: accRes.account, person: '', ref: 'INV-EXPENSE-' + id,
             note: `Direct pool expense — pool: ${pool.name}${note ? '. ' + note : ''}` });
-          await D.prepare('UPDATE pool_expenses SET acc_entry_id=? WHERE id=?').bind(entryId, expIdNew).run();
+          await D.prepare('UPDATE pool_expenses SET account_id=?, account_name=?, acc_entry_id=? WHERE id=?')
+            .bind(accRes.account.id, accRes.account.name, entryId, id).run();
+        } else {
+          await invDeleteEntry(env, old ? old.acc_entry_id : null, 'INV-EXPENSE-' + id);
+          await D.prepare('UPDATE pool_expenses SET acc_entry_id=NULL WHERE id=?').bind(id).run();
         }
-        await audit(env, user, 'ADD', 'investments', 'pool-' + poolId, `Direct expense ${amount}: ${category}${entryId ? ', posted TX-' + entryId : ', not posted'}`);
-        return json({ ok: true, id: expIdNew, acc_entry_id: entryId });
+        await audit(env, user, old ? 'EDIT' : 'ADD', 'investments', 'pool-' + poolId,
+          `Direct expense ${amount}: ${category}${entryId ? ', posted TX-' + entryId : ', not posted'}`);
+        return json({ ok: true, id, acc_entry_id: entryId });
       }
       if (m === 'DELETE' && expId) {
         const exp = await D.prepare('SELECT * FROM pool_expenses WHERE id = ? AND pool_id = ?').bind(expId, poolId).first();
@@ -2972,45 +3010,65 @@ async function investmentsApi(req, env, parts, m, url, user) {
   }
   if (parts[1] === 'payouts') {
     const payId = int(parts[2]);
-    if (m === 'POST') {
-      const amount = Math.round(Number(body.amount) || 0), day = str(body.day, 10);
+    if (m === 'POST' || (m === 'PUT' && payId)) {
+      const old = payId ? await D.prepare('SELECT * FROM investment_payouts WHERE id = ? AND investment_id = ?').bind(payId, invId).first() : null;
+      if (payId && !old) return bad('Payout not found.', 404);
+      const amount = Math.round(Number(body.amount ?? (old && old.amount)) || 0);
+      const day = str(body.day ?? (old && old.day), 10);
       if (amount <= 0 || !invDayOk(day)) return bad('Enter payout amount and date.');
-      const post = invBool(body.post_to_account, true);
-      const accRes = await invAccount(env, body.account_id, post);
+      // Old unposted payouts default to posting when edited; explicit OFF still works.
+      const post = invBool(body.post_to_account, old ? (!!old.post_to_account || !old.acc_entry_id) : true);
+      const accRes = await invAccount(env, body.account_id ?? (old && old.account_id), post);
       if (accRes.error) return bad(accRes.error);
       const account = accRes.account;
-      let poolId = null, poolName = '';
-      if (body.pool_id) {
-        const pool = await D.prepare('SELECT id, name FROM funding_pools WHERE id = ?').bind(int(body.pool_id)).first();
+      let poolId = body.pool_id === undefined ? (old ? old.pool_id : null) : (body.pool_id ? int(body.pool_id) : null);
+      let poolName = '';
+      if (poolId) {
+        const pool = await D.prepare('SELECT id, name FROM funding_pools WHERE id = ?').bind(poolId).first();
         if (!pool) return bad('Choose a valid pool.');
         poolId = pool.id; poolName = pool.name;
       }
-      let settlementId = null;
-      if (body.settlement_id) {
-        const st = await D.prepare('SELECT id, pool_id FROM pool_settlements WHERE id = ?').bind(int(body.settlement_id)).first();
+      let settlementId = body.settlement_id === undefined ? (old ? old.settlement_id : null)
+        : (body.settlement_id ? int(body.settlement_id) : null);
+      if (settlementId) {
+        const st = await D.prepare('SELECT id, pool_id FROM pool_settlements WHERE id = ?').bind(settlementId).first();
         if (!st) return bad('Choose a valid settlement.');
+        if (poolId && st.pool_id !== poolId) return bad('That settlement belongs to a different pool.');
         settlementId = st.id; poolId = poolId || st.pool_id;
         if (!poolName && poolId) {
           const pool = await D.prepare('SELECT name FROM funding_pools WHERE id = ?').bind(poolId).first();
           poolName = pool ? pool.name : '';
         }
       }
-      const note = str(body.note, 500);
-      const r = await D.prepare(`INSERT INTO investment_payouts
-        (investment_id, pool_id, settlement_id, day, amount, account_id, account_name, post_to_account, note, created_by)
-        VALUES (?,?,?,?,?,?,?,?,?,?)`)
-        .bind(invId, poolId, settlementId, day, amount, account ? account.id : null,
-          account ? account.name : str(body.account_name, 80), post ? 1 : 0, note, user.name).run();
-      const payoutId = r.meta.last_row_id;
+      const note = str(body.note ?? (old && old.note), 500);
+      const accountId = account ? account.id : null;
+      const accountName = account ? account.name : str(body.account_name ?? (old && old.account_name), 80);
+      let id = payId;
+      if (old) {
+        await D.prepare(`UPDATE investment_payouts SET pool_id=?, settlement_id=?, day=?, amount=?, account_id=?,
+          account_name=?, post_to_account=?, note=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND investment_id=?`)
+          .bind(poolId, settlementId, day, amount, accountId, accountName, post ? 1 : 0, note, payId, invId).run();
+      } else {
+        id = (await D.prepare(`INSERT INTO investment_payouts
+          (investment_id, pool_id, settlement_id, day, amount, account_id, account_name, post_to_account, note, created_by)
+          VALUES (?,?,?,?,?,?,?,?,?,?)`)
+          .bind(invId, poolId, settlementId, day, amount, accountId, accountName, post ? 1 : 0, note, user.name).run()).meta.last_row_id;
+      }
       let entryId = null;
       if (post) {
-        entryId = await invPostEntry(env, user, { day, type: 'out', categoryName: 'Investment profit payout', kind: 'payout',
-          amount, account, person: inv.investor_name, ref: 'INV-PAYOUT-' + payoutId,
+        entryId = await invPostEntry(env, user, { existingId: old ? old.acc_entry_id : null,
+          day, type: 'out', categoryName: 'Investment profit payout', kind: 'payout',
+          amount, account, person: inv.investor_name, ref: 'INV-PAYOUT-' + id,
           note: `Investment profit payout${poolName ? ' — pool: ' + poolName : ''}${note ? '. ' + note : ''}` });
-        await D.prepare('UPDATE investment_payouts SET acc_entry_id=? WHERE id=?').bind(entryId, payoutId).run();
+        await D.prepare('UPDATE investment_payouts SET account_id=?, account_name=?, acc_entry_id=? WHERE id=?')
+          .bind(account.id, account.name, entryId, id).run();
+      } else {
+        await invDeleteEntry(env, old ? old.acc_entry_id : null, 'INV-PAYOUT-' + id);
+        await D.prepare('UPDATE investment_payouts SET acc_entry_id=NULL WHERE id=?').bind(id).run();
       }
-      await audit(env, user, 'ADD', 'investments', invId, `Payout ${amount} to ${inv.investor_name}${entryId ? ', posted TX-' + entryId : ', not posted'}`);
-      return json({ ok: true, id: payoutId, acc_entry_id: entryId,
+      await audit(env, user, old ? 'EDIT' : 'ADD', 'investments', invId,
+        `Payout ${amount} to ${inv.investor_name}${entryId ? ', posted TX-' + entryId : ', not posted'}`);
+      return json({ ok: true, id, acc_entry_id: entryId,
         note: entryId ? `Payout posted to ${account.name} in Accounts/Cash book (TX-${entryId}).`
           : 'Payout recorded in Investment only (posting was turned off).' });
     }

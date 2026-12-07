@@ -524,5 +524,32 @@ const fs = await call('/api/admin/facebook');
 assert.equal(fs.ready, true); assert.equal(fs.posts.length, 2); assert.ok(fs.posts[0].url.startsWith('https://www.facebook.com/123_'));
 globalThis.fetch = realFetch; delete env.FB_PAGE_ID; delete env.FB_PAGE_TOKEN;
 
+// Order numbers in sequence: renumber old orders by date, then new orders continue.
+const oldBefore = sqlite.prepare("SELECT id, order_no FROM orders ORDER BY created_at, id").all().filter(o => !/^AH-\d{4,}$/.test(o.order_no));
+assert.ok(sqlite.prepare("SELECT order_no FROM orders WHERE order_no GLOB 'AH-[0-9][0-9][0-9][0-9]'").all().length >= 1, 'orders made after the update already use AH-####');
+const oneOld = oldBefore[0];
+sql(`INSERT INTO acc_entries (day, type, category_id, amount, account_id, ref, note, source, order_no) VALUES ('2026-01-10','in',?,100,?,?,?,'order',?)`,
+  one("SELECT id FROM acc_categories WHERE kind='revenue' LIMIT 1").id, cashAcc, oneOld.order_no, 'Due collected ' + oneOld.order_no, oneOld.order_no);
+const dry = await call('/api/admin/orders/renumber', 'POST', { dry: true });
+assert.equal(dry.map.length, oldBefore.length);
+assert.equal(one('SELECT order_no FROM orders WHERE id=?', oneOld.id).order_no, oneOld.order_no, 'dry run changes nothing');
+const rn = await call('/api/admin/orders/renumber', 'POST', {});
+assert.equal(rn.changed, oldBefore.length);
+assert.equal(one('SELECT order_no FROM orders WHERE id=?', oneOld.id).order_no, 'AH-0001', 'oldest order becomes AH-0001');
+assert.equal(one('SELECT old_order_no FROM orders WHERE id=?', oneOld.id).old_order_no, oneOld.order_no, 'old number kept');
+const ent = one("SELECT ref, note, order_no FROM acc_entries WHERE note LIKE 'Due collected AH-0001'");
+assert.ok(ent && ent.ref === 'AH-0001' && ent.order_no === 'AH-0001', 'cash book entry follows the new number');
+assert.equal(one("SELECT COUNT(*) AS n FROM lot_allocations a JOIN orders o ON o.id = a.order_id WHERE a.order_no != o.order_no").n, 0, 'allocations follow');
+const again = await call('/api/admin/orders/renumber', 'POST', {});
+assert.equal(again.changed, 0, 'second run does nothing');
+const before = one('SELECT COUNT(*) AS n FROM orders').n;
+const no1 = await call('/api/orders', 'POST', { name: 'Seq Test', phone: '01733333333', address: 'House 9, Road 9, Dhaka', area: 'inside', payment: 'cod', items: [{ sizeId: mtoM, qty: 1 }] });
+assert.equal(no1.orderNo, 'AH-' + String(before + 1).padStart(4, '0'), 'next website order continues the sequence');
+const sale2 = await callRaw('/api/admin/sales', 'POST', { channel: 'shop', delivery_mode: 'handover', name: 'Shop buyer', phone: '01722222222', items: [{ sizeId: mtoM, qty: 1 }], payments: [] });
+assert.ok(sale2.ok);
+assert.equal(one('SELECT order_no FROM orders ORDER BY id DESC LIMIT 1').order_no, 'AH-' + String(before + 2).padStart(4, '0'), 'shop sale uses the same sequence');
+const searchOld = await call('/api/admin/orders?q=' + encodeURIComponent(oneOld.order_no));
+assert.ok(searchOld.orders.some(o => o.id === oneOld.id), 'search by old number still finds the order');
+
 if (process.env.SHOW_AUDIT) console.log(JSON.stringify(ck.items.filter(i => i.area === 'investments').map(i => [i.level, i.title]), null, 1));
 console.log('investment pool tests passed');

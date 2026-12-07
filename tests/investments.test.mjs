@@ -77,7 +77,7 @@ function order(no, day, sizeId, size, qty, price, status = 'delivered') {
 
 // Investor A: the pooled example from the owner (150k + 250k own = 400k).
 const a = await call('/api/admin/investments', 'POST', {
-  investor_name: 'Investor A', capital: 150000, profit_pct: 25, loss_pct: 100, start_date: '2026-01-01'
+  investor_name: 'Investor A', capital: 150000, profit_pct: 25, loss_pct: 100, start_date: '2026-01-01', profit_basis: 'own'
 });
 const pool1 = await call('/api/admin/investments/pools', 'POST', {
   name: 'Pool 1', contributions: [
@@ -160,7 +160,7 @@ assert.equal(invEntries().filter(e => e.ref === 'INV-PAYOUT-' + payout2.id).leng
 // Investor B: generic large capital and different percentages. Own stock beyond
 // the 10-piece lot must not be allocated even though the order is for 100.
 const b = await call('/api/admin/investments', 'POST', {
-  investor_name: 'Investor B', capital: 1000000, profit_pct: 40, loss_pct: 50, start_date: '2026-01-01'
+  investor_name: 'Investor B', capital: 1000000, profit_pct: 40, loss_pct: 50, start_date: '2026-01-01', profit_basis: 'own'
 });
 const pool2 = await call('/api/admin/investments/pools', 'POST', {
   name: 'Pool 2', contributions: [
@@ -181,7 +181,7 @@ assert.equal(p2.contributions.find(c => c.investment_id === b.id).share_amount, 
 
 // Later money does not share earlier profit.
 const c = await call('/api/admin/investments', 'POST', {
-  investor_name: 'Investor C', capital: 100000, profit_pct: 25, loss_pct: 100, start_date: '2026-01-01'
+  investor_name: 'Investor C', capital: 100000, profit_pct: 25, loss_pct: 100, start_date: '2026-01-01', profit_basis: 'own'
 });
 const pool3 = await call('/api/admin/investments/pools', 'POST', {
   name: 'Pool 3', contributions: [
@@ -212,7 +212,7 @@ assert.equal(one("SELECT COUNT(*) AS n FROM lot_allocations WHERE order_no='T4'"
 // Explicit own-capital posting, direct-expense posting, contribution edit/remove
 // and pool delete must keep Cash book in sync with no duplicates or orphans.
 const dInv = await call('/api/admin/investments', 'POST', {
-  investor_name: 'Investor D', capital: 50000, profit_pct: 25, loss_pct: 100, start_date: '2026-01-01'
+  investor_name: 'Investor D', capital: 50000, profit_pct: 25, loss_pct: 100, start_date: '2026-01-01', profit_basis: 'own'
 });
 const pool4 = await call('/api/admin/investments/pools', 'POST', {
   name: 'Pool 4', contributions: [
@@ -250,7 +250,7 @@ assert.equal(invEntries().filter(e => e.person === 'Investor D').length, 0, 'poo
 // Old-style contribution (created before account posting: post_to_account NULL,
 // no account, no linked entry) can be edited and posts exactly once.
 const eInv = await call('/api/admin/investments', 'POST', {
-  investor_name: 'Investor E', capital: 80000, profit_pct: 25, loss_pct: 100, start_date: '2026-01-01'
+  investor_name: 'Investor E', capital: 80000, profit_pct: 25, loss_pct: 100, start_date: '2026-01-01', profit_basis: 'own'
 });
 const pool5 = await call('/api/admin/investments/pools', 'POST', {
   name: 'Pool 5', contributions: [
@@ -347,5 +347,47 @@ await call(`/api/admin/investments/pools/${pool2.id}/settlements/${settle2a.id}`
 assert.equal(one('SELECT COUNT(*) AS n FROM pool_settlements WHERE pool_id=?', pool2.id).n, 0);
 assert.ok(one("SELECT COUNT(*) AS n FROM audit WHERE area='investments' AND action='DELETE' AND details LIKE 'Deleted settlement%'").n >= 2,
   'settlement deletion must be audit-logged');
+
+// Chukti "mot profit er 25%" (profit_basis 'pool', the default for new investors).
+// 150k investor + 250k own. Profit 40,000 -> investor 10,000, own 30,000.
+// Loss 40,000 -> loss by capital: investor 15,000 (100% of his 37.5%), own 25,000.
+const productP = Number(sql("INSERT INTO products (code, name_en, price) VALUES ('AH-POOL', 'Pool thobe', 2100)").lastInsertRowid);
+const sizeP = Number(sql("INSERT INTO product_sizes (product_id, label, stock) VALUES (?, 'M/56', 100)", productP).lastInsertRowid);
+const productQ = Number(sql("INSERT INTO products (code, name_en, price) VALUES ('AH-LOSS', 'Loss thobe', 2100)").lastInsertRowid);
+const sizeQ = Number(sql("INSERT INTO product_sizes (product_id, label, stock) VALUES (?, 'M/56', 100)", productQ).lastInsertRowid);
+function orderCode(no, day, code, sizeId, size, qty, price) {
+  sql(`INSERT INTO orders (order_no, created_at, name, phone, address, area, payment, items, subtotal, delivery, total, status, lang,
+       discount, bundle_off, channel, delivery_mode, paid_amount, cancel_type, courier_cost)
+     VALUES (?, ?, 'Test', '01000000000', 'Dhaka', 'inside', 'cod', ?, ?, 0, ?, 'delivered', 'en', 0, 0, 'website', 'courier', 0, '', 0)`,
+    no, `${day} 04:00:00`, JSON.stringify([{ code, sizeId, size, qty, price }]), qty * price, qty * price);
+}
+const t = await call('/api/admin/investments', 'POST', {
+  investor_name: 'Investor T', capital: 300000, profit_pct: 25, loss_pct: 100, start_date: '2026-03-01'
+});
+assert.equal(one('SELECT profit_basis FROM investments WHERE id=?', t.id).profit_basis, 'pool', 'new investors default to pool basis');
+const poolP = await call('/api/admin/investments/pools', 'POST', { name: 'Pool profit', contributions: [
+  { source_type: 'investor', investment_id: t.id, amount: 150000, contribution_date: '2026-03-01', post_to_account: false },
+  { source_type: 'own', contributor_name: 'Own capital', amount: 250000, contribution_date: '2026-03-01' }] });
+await call(`/api/admin/investments/pools/${poolP.id}/lots`, 'POST', { size_id: sizeP, qty: 40, unit_cost: 1000, purchase_date: '2026-03-01' });
+const poolL = await call('/api/admin/investments/pools', 'POST', { name: 'Pool loss', contributions: [
+  { source_type: 'investor', investment_id: t.id, amount: 150000, contribution_date: '2026-03-01', post_to_account: false },
+  { source_type: 'own', contributor_name: 'Own capital', amount: 250000, contribution_date: '2026-03-01' }] });
+await call(`/api/admin/investments/pools/${poolL.id}/lots`, 'POST', { size_id: sizeQ, qty: 40, unit_cost: 2000, purchase_date: '2026-03-01' });
+orderCode('P1', '2026-03-10', 'AH-POOL', sizeP, 'M/56', 40, 2000); // +40,000
+orderCode('L1', '2026-03-10', 'AH-LOSS', sizeQ, 'M/56', 40, 1000); // -40,000
+await call('/api/admin/investments/sync', 'POST', {});
+data = await call('/api/admin/investments');
+const pp = data.pools.find(p => p.id === poolP.id), pl = data.pools.find(p => p.id === poolL.id);
+assert.equal(pp.summary.realizedNet, 40000);
+assert.equal(pp.contributions.find(c => c.investment_id === t.id).share_amount, 10000, 'investor gets 25% of whole pool profit');
+assert.equal(pp.contributions.find(c => c.source_type === 'own').share_amount, 30000, 'own capital gets the rest of the profit');
+assert.equal(pl.summary.realizedNet, -40000);
+assert.equal(pl.contributions.find(c => c.investment_id === t.id).share_amount, -15000, 'loss is by capital: 100% of investor 37.5%');
+assert.equal(pl.contributions.find(c => c.source_type === 'own').share_amount, -25000, 'own capital bears its 62.5% of loss');
+const ts = data.investments.find(i => i.id === t.id).summary;
+assert.equal(ts.profitShare, 10000); assert.equal(ts.lossBorne, 15000);
+const settleP = await call(`/api/admin/investments/pools/${poolP.id}/settle`, 'POST', { period_end: '2026-03-31' });
+assert.equal(one('SELECT share_amount FROM pool_settlement_lines WHERE settlement_id=? AND investment_id=?', settleP.id, t.id).share_amount, 10000);
+assert.equal(one("SELECT share_amount FROM pool_settlement_lines WHERE settlement_id=? AND source_type='own'", settleP.id).share_amount, 30000);
 
 console.log('investment pool tests passed');

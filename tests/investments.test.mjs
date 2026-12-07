@@ -390,4 +390,46 @@ const settleP = await call(`/api/admin/investments/pools/${poolP.id}/settle`, 'P
 assert.equal(one('SELECT share_amount FROM pool_settlement_lines WHERE settlement_id=? AND investment_id=?', settleP.id, t.id).share_amount, 10000);
 assert.equal(one("SELECT share_amount FROM pool_settlement_lines WHERE settlement_id=? AND source_type='own'", settleP.id).share_amount, 30000);
 
+// Price-range lots (made-to-order): one lot = range name + product codes, any size, no stock guard.
+const prR1 = Number(sql("INSERT INTO products (code, name_en, price) VALUES ('AH-R1', 'Range one', 3000)").lastInsertRowid);
+const r1M = Number(sql("INSERT INTO product_sizes (product_id, label, stock) VALUES (?, 'M/56', 1)", prR1).lastInsertRowid);
+const r1L = Number(sql("INSERT INTO product_sizes (product_id, label, stock) VALUES (?, 'L/58', 1)", prR1).lastInsertRowid);
+const prR2 = Number(sql("INSERT INTO products (code, name_en, price) VALUES ('AH-R2', 'Range two', 3000)").lastInsertRowid);
+const r2XL = Number(sql("INSERT INTO product_sizes (product_id, label, stock) VALUES (?, 'XL/60', 1)", prR2).lastInsertRowid);
+const prOld = Number(sql("INSERT INTO products (code, name_en, price) VALUES ('AH-OLD', 'Old batch', 3000)").lastInsertRowid);
+const oldM = Number(sql("INSERT INTO product_sizes (product_id, label, stock) VALUES (?, 'M/56', 1)", prOld).lastInsertRowid);
+const tr = await call('/api/admin/investments', 'POST', {
+  investor_name: 'Investor R', capital: 100000, profit_pct: 25, loss_pct: 100, start_date: '2026-04-01' });
+const poolR = await call('/api/admin/investments/pools', 'POST', { name: 'Pool range', contributions: [
+  { source_type: 'investor', investment_id: tr.id, amount: 100000, contribution_date: '2026-04-01', post_to_account: false },
+  { source_type: 'own', contributor_name: 'Own capital', amount: 100000, contribution_date: '2026-04-01' }] });
+const tooMuch = await callRaw(`/api/admin/investments/pools/${poolR.id}/lots`, 'POST', {
+  lot_type: 'range', lot_name: 'High range', codes: 'AH-R1', qty: 100, unit_cost: 5000, purchase_date: '2026-04-01' });
+assert.equal(tooMuch.ok, false, 'range lot cost must stay within pool funding');
+const noCodes = await callRaw(`/api/admin/investments/pools/${poolR.id}/lots`, 'POST', {
+  lot_type: 'range', lot_name: 'Low range', codes: ' ', qty: 3, unit_cost: 1000, purchase_date: '2026-04-01' });
+assert.equal(noCodes.ok, false, 'range lot needs product codes');
+const lowLot = await call(`/api/admin/investments/pools/${poolR.id}/lots`, 'POST', {
+  lot_type: 'range', lot_name: 'Low range', codes: 'ah-r1, AH-R2,AH-R1', qty: 3, unit_cost: 1500, purchase_date: '2026-04-01' });
+assert.equal(one('SELECT codes FROM purchase_lots WHERE id=?', lowLot.id).codes, 'AH-R1, AH-R2', 'codes normalised and de-duplicated');
+orderCode('R-A', '2026-04-05', 'AH-R1', r1M, 'M/56', 1, 3000);
+orderCode('R-B', '2026-04-06', 'AH-R1', r1L, 'L/58', 1, 3000);
+orderCode('R-C', '2026-04-07', 'AH-R2', r2XL, 'XL/60', 1, 3000);
+orderCode('R-D', '2026-04-08', 'AH-R2', r2XL, 'XL/60', 1, 3000); // 4th: lot of 3 is used up
+orderCode('R-O', '2026-04-08', 'AH-OLD', oldM, 'M/56', 1, 3000); // old batch, not in the range
+orderCode('R-Z', '2026-03-20', 'AH-R1', r1M, 'M/56', 1, 3000); // before purchase date
+await call('/api/admin/investments/sync', 'POST', {});
+data = await call('/api/admin/investments');
+const pr = data.pools.find(p => p.id === poolR.id);
+assert.deepEqual(pr.allocations.map(a => a.order_no).sort(), ['R-A', 'R-B', 'R-C'], 'only range codes, any size, FIFO up to lot qty');
+assert.deepEqual(pr.allocations.map(a => a.size_label).sort(), ['L/58', 'M/56', 'XL/60'], 'allocation keeps the ordered size');
+assert.equal(pr.summary.realizedNet, 3 * (3000 - 1500));
+assert.equal(pr.lots[0].remaining_qty, 0);
+// Live order sync (single order path) also respects range codes.
+orderCode('R-E', '2026-04-09', 'AH-R1', r1M, 'M/56', 1, 3000);
+await call(`/api/admin/investments/pools/${poolR.id}/lots/${lowLot.id}`, 'PUT', { lot_type: 'range', lot_name: 'Low range', codes: 'AH-R1, AH-R2', qty: 5, unit_cost: 1500, purchase_date: '2026-04-01' });
+await call('/api/admin/investments/sync', 'POST', {});
+data = await call('/api/admin/investments');
+assert.deepEqual(data.pools.find(p => p.id === poolR.id).allocations.map(a => a.order_no).sort(), ['R-A', 'R-B', 'R-C', 'R-D', 'R-E']);
+
 console.log('investment pool tests passed');

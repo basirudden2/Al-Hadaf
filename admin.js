@@ -388,13 +388,13 @@
           <td>${c.source_type === 'investor' ? invTerms(c) : 'Al Hadaf: baki profit / nijer bhager loss'}</td>
           <td class="r"><b>${invSigned(c.share_amount)}</b></td><td class="r">${invSigned(c.settled_share)}</td><td class="r">${invSigned(c.unsettled_share)}</td></tr>`).join('')}
         </tbody></table></div></section>
-      <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Purchase lots by product code + size</h2>${write ? '<button class="btn primary sm noprint" id="invAddLot">+ Lot</button>' : ''}</div>
-        <p class="muted small" style="padding:0 18px">FIFO allocation. Adding a lot does not change total stock; it only marks part of stock as belonging to this pool.</p>
-        ${p.lots.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Product</th><th>Size</th><th>Purchase</th><th class="r">Qty</th><th class="r">Unit cost</th><th class="r">Total cost</th><th class="r">Delivered</th><th class="r">Pending</th><th class="r">Remaining</th><th></th></tr></thead><tbody>
-        ${p.lots.map(l => `<tr><td><b>${esc(l.product_code)}</b><br><span class="muted small">${esc(l.supplier || '')} ${esc(l.note || '')}</span></td><td>${esc(l.size_label)}</td><td>${esc(l.purchase_date)}</td>
+      <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Purchase lots (price range / product code)</h2>${write ? '<button class="btn primary sm noprint" id="invAddLot">+ Lot</button>' : ''}</div>
+        <p class="muted small" style="padding:0 18px">Price range lot: list er je kono code, je kono size er order ei lot theke kate. Purono lot age (FIFO). Lot dile product stock bodlay na.</p>
+        ${p.lots.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Lot</th><th>Size</th><th>Purchase</th><th class="r">Qty</th><th class="r">Unit cost</th><th class="r">Total cost</th><th class="r">Delivered</th><th class="r">Pending</th><th class="r">Remaining</th><th></th></tr></thead><tbody>
+        ${p.lots.map(l => `<tr><td><b>${esc(l.product_code)}</b>${l.lot_type === 'range' ? `<br><span class="small">${esc(l.codes || '')}</span>` : ''}<br><span class="muted small">${esc(l.supplier || '')} ${esc(l.note || '')}</span></td><td>${esc(l.size_label)}</td><td>${esc(l.purchase_date)}</td>
           <td class="r">${l.qty}</td><td class="r">${money(l.unit_cost)}</td><td class="r">${money(l.total_cost)}</td><td class="r">${l.delivered_qty}</td><td class="r">${l.pending_qty}</td><td class="r"><b>${l.remaining_qty}</b></td>
           <td class="r noprint">${write ? `<button class="btn ghost sm" data-lot-edit="${l.id}">Edit</button> <button class="btn ghost sm" data-lot-del="${l.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
-        : '<p class="empty">No lot yet. Add product code/size lots bought from this pool.</p>'}</section>
+        : '<p class="empty">Ekhono lot nei. "+ Lot" chepe Low / Middle / High range er lot din.</p>'}</section>
       <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Allocated sales</h2></div>
         ${p.allocations.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Order</th><th>Product/size</th><th class="r">Qty</th><th class="r">Net revenue</th><th class="r">Lot cost</th><th class="r">Courier</th><th class="r">COD fee</th><th class="r">Net</th></tr></thead><tbody>
         ${p.allocations.map(a => `<tr><td><b>${esc(a.order_no)}</b><br><span class="muted small">${esc(a.order_day)} · ${esc(a.current_status || a.order_status)}${a.cancel_type ? ' · ' + esc(a.cancel_type) : ''}</span></td>
@@ -452,28 +452,57 @@
   }
   function invLotForm(pool, lot, productList) {
     const products = (productList || []).filter(p => p.sizes && p.sizes.length);
-    const selectedProduct = lot ? products.find(p => p.code === lot.product_code) : products[0];
-    const dlg = invDlg(`<div class="adlg-head"><div><h2>${lot ? 'Edit lot' : 'Add purchase lot'}</h2><p class="muted">Select the existing product code and size. This does not change total stock.</p></div><button class="btn ghost sm" data-x>Close</button></div>
-      <form id="invLotF"><div class="g2">
-      <label class="field"><span>Product code</span><select id="invLotProduct" required>${products.map(p => `<option value="${p.id}" ${selectedProduct && p.id === selectedProduct.id ? 'selected' : ''}>${esc(p.code)} — ${esc(p.name_en || p.name || '')} ${esc(p.color_en || p.color || '')}</option>`).join('')}</select></label>
-      <label class="field"><span>Size (current stock)</span><select name="size_id" id="invLotSize" required></select></label>
-      <label class="field"><span>Quantity</span><input name="qty" type="number" min="1" step="1" required value="${lot ? lot.qty : ''}"></label>
-      <label class="field"><span>Unit cost (BDT)</span><input name="unit_cost" type="number" min="0" step="1" required value="${lot ? lot.unit_cost : ''}"></label>
-      <label class="field"><span>Purchase date</span><input name="purchase_date" type="date" required value="${lot ? lot.purchase_date : invToday()}"></label>
+    const isRange = lot ? lot.lot_type === 'range' : true;
+    const selectedProduct = lot && !isRange ? products.find(p => p.code === lot.product_code) : products[0];
+    const dlg = invDlg(`<div class="adlg-head"><div><h2>${lot ? 'Edit lot' : 'Add purchase lot'}</h2><p class="muted">Lot dile product stock bodlay na. Shudhu bole dey kon maal ei pool er taka diye kena.</p></div><button class="btn ghost sm" data-x>Close</button></div>
+      <form id="invLotF">
+      <label class="field"><span>Lot type</span><select name="lot_type" id="invLotType">
+        <option value="range" ${isRange ? 'selected' : ''}>Price range (order er por banano, je kono size)</option>
+        <option value="size" ${!isRange ? 'selected' : ''}>Ready maal (ekta product code + size)</option></select></label>
+      <div id="invLotRange"><div class="g2">
+        <label class="field"><span>Range er nam</span><input name="lot_name" list="invRangeNames" placeholder="Low range / Middle range / High range" value="${esc(lot && isRange ? lot.product_code : '')}">
+          <datalist id="invRangeNames"><option value="Low range"><option value="Middle range"><option value="High range"></datalist></label>
+        <label class="field"><span>Product code (koma diye alada)</span><input name="codes" id="invLotCodes" placeholder="AH-1101, AH-1102" value="${esc(lot && isRange ? lot.codes || '' : '')}"></label></div>
+        <p class="muted small" id="invLotCodeCheck"></p>
+        <p class="muted small">Ei code gular <b>je kono size</b> er order ashle oi lot theke ekta jubba kete jabe (purono lot age). Ager batch er code (pool er baire maal) ekhane diben na. Product ekhono na banale code age likhe rakhte paren, pore product banale mile jabe.</p></div>
+      <div id="invLotSizeBox"><div class="g2">
+        <label class="field"><span>Product code</span><select id="invLotProduct">${products.map(p => `<option value="${p.id}" ${selectedProduct && p.id === selectedProduct.id ? 'selected' : ''}>${esc(p.code)} — ${esc(p.name_en || p.name || '')} ${esc(p.color_en || p.color || '')}</option>`).join('')}</select></label>
+        <label class="field"><span>Size (current stock)</span><select name="size_id" id="invLotSize"></select></label></div>
+        <p class="muted small">Ready maal er lot: qty current stock + purchase date er porer order er beshi hote parbe na.</p></div>
+      <div class="g2">
+      <label class="field"><span id="invQtyLabel">Koyta jubba</span><input name="qty" type="number" min="1" step="1" required value="${lot ? lot.qty : ''}"></label>
+      <label class="field"><span id="invCostLabel">Proti jubba khoroch (BDT)</span><input name="unit_cost" type="number" min="0" step="1" required value="${lot ? lot.unit_cost : ''}"></label>
+      <label class="field"><span>Kenar tarikh</span><input name="purchase_date" type="date" required value="${lot ? lot.purchase_date : invToday()}"></label>
       <label class="field"><span>Supplier</span><input name="supplier" value="${esc(lot ? lot.supplier : '')}"></label></div>
       <label class="field"><span>Note</span><input name="note" value="${esc(lot ? lot.note : '')}"></label>
-      <p class="muted small">For opening lots already in stock, quantity is checked against current stock + eligible orders since purchase date, across all pools.</p>
+      <p class="muted small" id="invLotTotal"></p>
       <button class="btn primary" type="submit">Save lot</button></form>`);
+    const known = new Set(products.map(p => String(p.code).toUpperCase()));
+    const f = $('#invLotF');
+    const drawType = () => {
+      const range = $('#invLotType').value === 'range';
+      $('#invLotRange').hidden = !range; $('#invLotSizeBox').hidden = range;
+      f.lot_name.required = range; f.codes.required = range; f.size_id.required = !range;
+    };
     const drawSizes = () => {
       const prod = products.find(p => p.id === Number($('#invLotProduct').value));
       $('#invLotSize').innerHTML = prod ? prod.sizes.map(z => `<option value="${z.id}" ${lot && z.id === lot.size_id ? 'selected' : ''}>${esc(z.label)} — stock ${z.stock}</option>`).join('') : '';
     };
-    $('#invLotProduct').onchange = drawSizes; drawSizes();
-    $('#invLotF').onsubmit = async e => {
+    const drawCheck = () => {
+      const codes = [...new Set(f.codes.value.split(/[\s,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean))];
+      const missing = codes.filter(c => !known.has(c));
+      $('#invLotCodeCheck').innerHTML = codes.length ? `${codes.length} ta code${missing.length ? ` · <b>ekhono product nei:</b> ${esc(missing.join(', '))}` : ' · shob product ache'}` : '';
+      const total = (Number(f.qty.value) || 0) * (Number(f.unit_cost.value) || 0);
+      $('#invLotTotal').innerHTML = total ? `Mot khoroch: <b>${money(total)}</b>` : '';
+    };
+    $('#invLotType').onchange = drawType; $('#invLotProduct').onchange = drawSizes;
+    f.codes.oninput = drawCheck; f.qty.oninput = drawCheck; f.unit_cost.oninput = drawCheck;
+    drawType(); drawSizes(); drawCheck();
+    f.onsubmit = async e => {
       e.preventDefault();
-      const f = new FormData(e.target);
-      const body = Object.fromEntries(f.entries());
-      body.size_id = Number(body.size_id); body.qty = Number(body.qty); body.unit_cost = Number(body.unit_cost);
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      body.qty = Number(body.qty); body.unit_cost = Number(body.unit_cost);
+      if (body.lot_type === 'range') delete body.size_id; else { body.size_id = Number(body.size_id); delete body.lot_name; delete body.codes; }
       try {
         if (lot) await api(`investments/pools/${pool.id}/lots/${lot.id}`, { method: 'PUT', body });
         else await api(`investments/pools/${pool.id}/lots`, { method: 'POST', body });

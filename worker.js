@@ -211,7 +211,11 @@ const MIGRATIONS = [
   // Investor profit basis: 'pool' = profit % of the whole pool profit (chukti "mot profit er 25%"),
   // 'own' = profit % of the investor's own funding-% part (older behaviour, kept for existing rows).
   // Loss is always shared by capital (funding %), then loss % applies (Mudaraba/Musharakah rule).
-  `ALTER TABLE investments ADD COLUMN profit_basis TEXT DEFAULT 'own'`
+  `ALTER TABLE investments ADD COLUMN profit_basis TEXT DEFAULT 'own'`,
+  // Range lots (made-to-order): one lot covers a price range (Low/Middle/High) and a list of
+  // product codes, any size. No stock guard, because jubbas are sewn after the order comes.
+  `ALTER TABLE purchase_lots ADD COLUMN lot_type TEXT DEFAULT 'size'`,
+  `ALTER TABLE purchase_lots ADD COLUMN codes TEXT DEFAULT ''`
 ];
 
 const DEFAULT_SHOP = {
@@ -2444,16 +2448,22 @@ function invOrderMoney(order, line, allocQty, fin) {
   return { gross_revenue: invRound(gross), discount_allocated: discount, delivery_income: delivery,
     net_revenue: invRound(gross - discount + delivery), courier_cost: courier, cod_fee: cod };
 }
+function invLotCodes(v) {
+  return [...new Set(String(v || '').split(/[\s,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean))].slice(0, 200);
+}
 async function invAllocateOrder(env, order, lots, capacity, fin) {
   const items = JSON.parse(order.items || '[]');
   const returned = order.status === 'cancelled' && order.cancel_type === 'returned';
   const ops = [];
   items.forEach((line, lineIndex) => {
-    if (!line.sizeId || line.custom) return;
+    if (line.custom) return;
+    const code = String(line.code || '').trim().toUpperCase();
+    if (!line.sizeId && !code) return;
     let need = Math.max(0, int(line.qty));
     for (const lot of lots) {
       if (need <= 0) break;
-      if (lot.size_id !== int(line.sizeId) || lot.purchase_date > order.day) continue;
+      if (lot.purchase_date > order.day) continue;
+      if (lot.lot_type === 'range' ? !invLotCodes(lot.codes).includes(code) : (!line.sizeId || lot.size_id !== int(line.sizeId))) continue;
       const available = Math.max(0, capacity.get(lot.id) || 0);
       const qty = Math.min(need, available);
       if (qty <= 0) continue;
@@ -2462,7 +2472,8 @@ async function invAllocateOrder(env, order, lots, capacity, fin) {
         (pool_id, lot_id, order_id, order_no, line_index, product_code, size_id, size_label, qty, unit_cost, order_status, order_day,
          gross_revenue, discount_allocated, delivery_income, net_revenue, courier_cost, cod_fee)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .bind(lot.pool_id, lot.id, order.id, order.order_no, lineIndex, line.code || lot.product_code, lot.size_id, lot.size_label,
+        .bind(lot.pool_id, lot.id, order.id, order.order_no, lineIndex, line.code || lot.product_code,
+          lot.lot_type === 'range' ? (int(line.sizeId) || null) : lot.size_id, lot.lot_type === 'range' ? str(line.size || '', 40) : lot.size_label,
           qty, lot.unit_cost, order.status, order.day, money.gross_revenue, money.discount_allocated, money.delivery_income,
           money.net_revenue, money.courier_cost, money.cod_fee));
       // A returned parcel goes back to stock, so it records courier loss but does not consume the lot.
@@ -2889,6 +2900,40 @@ async function investmentsApi(req, env, parts, m, url, user) {
       if (m === 'POST' || (m === 'PUT' && lotId)) {
         const old = lotId ? await D.prepare('SELECT * FROM purchase_lots WHERE id = ? AND pool_id = ?').bind(lotId, poolId).first() : null;
         if (lotId && !old) return bad('Lot not found.', 404);
+        const lotType = (body.lot_type ?? (old && old.lot_type) ?? 'size') === 'range' ? 'range' : 'size';
+        if (old && (old.lot_type || 'size') !== lotType) {
+          const alloc = await D.prepare('SELECT COUNT(*) AS n FROM lot_allocations WHERE lot_id = ?').bind(lotId).first();
+          if (alloc.n) return bad('This lot already has allocations. Its type cannot be changed.');
+        }
+        if (lotType === 'range') {
+          const name = str(body.lot_name ?? (old && old.product_code), 60);
+          const codes = invLotCodes(body.codes ?? (old && old.codes));
+          const qty = Math.round(Number(body.qty ?? (old && old.qty)) || 0);
+          const unitCost = Math.round(Number(body.unit_cost ?? (old && old.unit_cost)) || 0);
+          const purchaseDate = str(body.purchase_date ?? (old && old.purchase_date), 10);
+          if (name.length < 2) return bad('Write the range name (e.g. Low range).');
+          if (!codes.length) return bad('Add at least one product code for this range.');
+          if (qty <= 0 || unitCost < 0 || !invDayOk(purchaseDate)) return bad('Enter number of jubbas, cost per jubba and purchase date.');
+          const activeAlloc = old ? await D.prepare(`SELECT COALESCE(SUM(a.qty),0) AS v FROM lot_allocations a JOIN orders o ON o.id = a.order_id
+            WHERE a.lot_id = ? AND o.status != 'cancelled'`).bind(lotId).first() : { v: 0 };
+          if (qty < activeAlloc.v) return bad(`Quantity cannot be less than already allocated (${activeAlloc.v}).`);
+          const funding = await D.prepare('SELECT COALESCE(SUM(amount),0) AS v FROM pool_contributions WHERE pool_id = ?').bind(poolId).first();
+          const spentOther = await D.prepare('SELECT COALESCE(SUM(qty * unit_cost),0) AS v FROM purchase_lots WHERE pool_id = ? AND id != ?')
+            .bind(poolId, lotId || 0).first();
+          if (spentOther.v + qty * unitCost > funding.v)
+            return bad(`Lot cost exceeds pool funding. Remaining funding is ${funding.v - spentOther.v}.`);
+          const vals = [name, codes.join(', '), qty, unitCost, purchaseDate,
+            str(body.supplier ?? (old && old.supplier), 120), str(body.note ?? (old && old.note), 500)];
+          let id = lotId;
+          if (old) await D.prepare(`UPDATE purchase_lots SET lot_type='range', product_id=NULL, product_code=?, codes=?, size_id=NULL, size_label='Any size',
+            qty=?, unit_cost=?, purchase_date=?, supplier=?, note=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(...vals, lotId).run();
+          else id = (await D.prepare(`INSERT INTO purchase_lots
+            (pool_id, lot_type, product_id, product_code, codes, size_id, size_label, qty, unit_cost, purchase_date, supplier, note, created_by)
+            VALUES (?, 'range', NULL, ?, ?, NULL, 'Any size', ?, ?, ?, ?, ?, ?)`).bind(poolId, ...vals, user.name).run()).meta.last_row_id;
+          await audit(env, user, old ? 'EDIT' : 'ADD', 'investments', 'lot-' + id,
+            `${pool.name}: ${name} [${codes.join(', ')}] x${qty} @${unitCost}`);
+          return json({ ok: true, id, note: 'Lot saved. Use Sync allocations to allocate eligible orders.' });
+        }
         const sizeId = int(body.size_id ?? (old && old.size_id));
         const size = await D.prepare(`SELECT s.id, s.label, s.stock, p.id AS product_id, p.code, p.name_en, p.color_en
           FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE s.id = ?`).bind(sizeId).first();

@@ -29,6 +29,8 @@ Example: investor BDT 150,000 + own capital BDT 250,000 = BDT 400,000 pool (inve
 - Profit BDT 40,000, basis *investor er bhag*, 25% → attributable 15,000 × 25% = BDT 3,750, Al Hadaf the rest.
 - Loss BDT 40,000 (any basis), loss 100% → investor bears BDT 15,000 (100% of his 37.5%), Al Hadaf BDT 25,000. Loss always follows capital (Mudaraba/Musharakah).
 
+**Price-range lots (made-to-order).** Al Hadaf sews jubbas after the order comes, so a pool lot can be a *price range* (Low / Middle / High): range name + list of product codes + number of jubbas + cost per jubba + purchase date. Any size of those codes is allocated FIFO from the lot; there is no stock guard, and lot cost still cannot exceed pool funding. Old-batch codes (goods outside the pool) must not be listed. Codes may be entered before the products exist.
+
 Own capital's share = its funding-% part + whatever the investor terms leave, so all shares add up to pool net.
 
 Permissions: Super admin/Admin/Accountant can read and write; View only can read; Order staff has no access. Investment changes are written to the Activity log and included in backup.

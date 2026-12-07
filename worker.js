@@ -217,7 +217,10 @@ const MIGRATIONS = [
   `ALTER TABLE purchase_lots ADD COLUMN lot_type TEXT DEFAULT 'size'`,
   `ALTER TABLE purchase_lots ADD COLUMN codes TEXT DEFAULT ''`,
   // Made to order: the jubba is sewn after the order comes, so it never sells out and stock is not counted.
-  `ALTER TABLE products ADD COLUMN made_to_order INTEGER DEFAULT 0`
+  `ALTER TABLE products ADD COLUMN made_to_order INTEGER DEFAULT 0`,
+  // Facebook Page posts made from admin (one row per post).
+  `CREATE TABLE IF NOT EXISTS fb_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, product_code TEXT NOT NULL, post_id TEXT DEFAULT '', mode TEXT DEFAULT '',
+    message TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP)`
 ];
 // Stock updates skip made-to-order products (their size stock is not used).
 const NOT_MTO = ' AND product_id NOT IN (SELECT id FROM products WHERE made_to_order = 1)';
@@ -364,7 +367,7 @@ const ROLES = {
 };
 const AREAS = {
   sales: ['orders', 'courier', 'chats', 'abandoned', 'customers', 'customer', 'fraud', 'stock-alerts', 'sales', 'due'],
-  catalog: ['products', 'categories', 'custom', 'fabrics', 'gallery', 'gallery-opts', 'upload', 'banners', 'reviews', 'coupons', 'sms', 'settings'],
+  catalog: ['products', 'categories', 'custom', 'fabrics', 'gallery', 'gallery-opts', 'upload', 'banners', 'reviews', 'coupons', 'sms', 'settings', 'facebook'],
   money: ['stats', 'report', 'finance', 'expenses', 'acc', 'investments', 'goals', 'summary', 'courier-report', 'courier-cost', 'backup', 'checkup'],
   people: ['users', 'audit']
 };
@@ -578,6 +581,10 @@ async function adminApi(req, env, path, m, url, ctx, user) {
     if (m === 'POST') return saveCategory(req, env, 0);
     if (m === 'PUT' && id) return saveCategory(req, env, id);
     if (m === 'DELETE' && id) return deleteCategory(env, id);
+  }
+  if (res === 'facebook') {
+    if (m === 'GET') return fbStatus(env);
+    if (m === 'POST' && path.split('/')[1] === 'post') return fbPost(req, env, url, user);
   }
   if (res === 'products') {
     if (m === 'GET') return json(await adminProducts(env));
@@ -912,6 +919,51 @@ async function deleteCategory(env, id) {
 }
 
 // ---------- admin: products ----------
+// ---------- Facebook Page: post a product straight from admin ----------
+// Needs two Cloudflare secrets: FB_PAGE_ID and FB_PAGE_TOKEN (a Page access token with pages_manage_posts).
+const fbReady = env => !!(env.FB_PAGE_ID && env.FB_PAGE_TOKEN);
+async function fbStatus(env) {
+  await ensureSchema(env);
+  const posts = (await env.DB.prepare('SELECT * FROM fb_posts ORDER BY id DESC LIMIT 100').all()).results;
+  return json({ ready: fbReady(env), pageId: env.FB_PAGE_ID || null, posts: posts.map(x => ({ ...x, url: x.post_id ? 'https://www.facebook.com/' + x.post_id : '' })) });
+}
+async function fbGraph(env, path, fields) {
+  const body = new URLSearchParams({ ...fields, access_token: env.FB_PAGE_TOKEN });
+  const r = await fetch('https://graph.facebook.com/' + path, { method: 'POST', body });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.error) throw new Error((d.error && d.error.message) || 'Facebook did not accept the post (' + r.status + ').');
+  return d;
+}
+async function fbPost(req, env, url, user) {
+  if (!fbReady(env)) return bad('Facebook is not connected yet. Add FB_PAGE_ID and FB_PAGE_TOKEN in Cloudflare (see the steps on this page).');
+  const b = await readJson(req) || {};
+  const code = str(b.code, 40).toUpperCase();
+  const p = await env.DB.prepare('SELECT * FROM products WHERE code = ?').bind(code).first();
+  if (!p) return bad('Product not found.', 404);
+  const message = str(b.message, 5000);
+  if (message.length < 3) return bad('Write the post text.');
+  const link = `${url.origin}/p/${encodeURIComponent(p.code)}`;
+  const photos = imgs(p.images).slice(0, Math.min(6, Math.max(1, int(b.photos, 4))));
+  let mode = b.mode === 'link' || !photos.length ? 'link' : 'photos', res;
+  try {
+    if (mode === 'photos') {
+      const ids = [];
+      for (const k of photos) ids.push((await fbGraph(env, `${env.FB_PAGE_ID}/photos`, { url: `${url.origin}/img/${k}`, published: 'false' })).id);
+      const f = { message: message.includes(link) ? message : message + '\n' + link };
+      ids.forEach((id, i) => { f[`attached_media[${i}]`] = JSON.stringify({ media_fbid: id }); });
+      res = await fbGraph(env, `${env.FB_PAGE_ID}/feed`, f);
+    }
+  } catch (e) { mode = 'link'; console.error('fb photos', e); }
+  if (mode === 'link') {
+    try { res = await fbGraph(env, `${env.FB_PAGE_ID}/feed`, { message, link }); }
+    catch (e) { return bad(String(e.message || e).slice(0, 300), 502); }
+  }
+  await env.DB.prepare('INSERT INTO fb_posts (product_code, post_id, mode, message, created_by) VALUES (?,?,?,?,?)')
+    .bind(p.code, res.id || res.post_id || '', mode, message.slice(0, 1000), user.name).run();
+  await audit(env, user, 'ADD', 'facebook', p.code, `Posted to Facebook Page (${mode}) ${res.id || ''}`);
+  return json({ ok: true, mode, postId: res.id || '', url: res.id ? 'https://www.facebook.com/' + res.id : '' });
+}
+
 async function adminProducts(env) {
   const [prods, sizes] = await Promise.all([
     env.DB.prepare('SELECT * FROM products ORDER BY sort, id DESC').all(),

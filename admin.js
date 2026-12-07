@@ -1509,9 +1509,11 @@
           <a class="btn ghost" href="#products">Cancel</a>
           <button class="btn primary" type="submit" id="saveBtn">${isNew ? 'Add product' : 'Save changes'}</button>
         </div>
-      </form>`;
+      </form>
+      ${isNew ? '' : '<section class="card editor" id="fbCard"><h2>Share on Facebook</h2><p class="muted small">Loading…</p></section>'}`;
 
     const form = $('#pForm');
+    if (!isNew) fbShareCard(p).catch(() => {});
 
     function drawImages() {
       $('#imgs').innerHTML = images.map((k, i) => `<div class="img">
@@ -1584,6 +1586,66 @@
       if (!confirm(`Delete "${p.name_en}"? This also deletes its photos and cannot be undone.`)) return;
       try { await api('products/' + p.id, { method: 'DELETE' }); toast('Product deleted'); location.hash = 'products'; } catch (err) { fail(err); }
     });
+  }
+
+  // ---------- Share a product on the Facebook Page ----------
+  function fbCaption(p, lang) {
+    const link = location.origin + '/p/' + encodeURIComponent(p.code);
+    const sizes = (p.sizes || []).map(s => s.label).filter(Boolean).join(', ');
+    const feats = String(lang === 'bn' ? (p.features_bn || p.features_en || '') : (p.features_en || '')).split('\n').map(x => x.trim()).filter(Boolean).slice(0, 4);
+    if (lang === 'bn') return [
+      `✨ ${p.name_bn || p.name_en}${(p.color_bn || p.color_en) ? ' — ' + (p.color_bn || p.color_en) : ''}`,
+      `💰 দাম: ${Number(p.price).toLocaleString('en-IN')} টাকা${p.compare_price ? ` (আগে ${Number(p.compare_price).toLocaleString('en-IN')} টাকা)` : ''}`,
+      sizes ? `📏 সাইজ: ${sizes}` : '', ...feats.map(x => '✔️ ' + x),
+      p.made_to_order ? '🧵 অর্ডার পেয়ে আপনার জন্য বানানো হয়' : '',
+      '🚚 সারা বাংলাদেশে ক্যাশ অন ডেলিভারি', `🛒 অর্ডার করুন: ${link}`, `কোড: ${p.code}`, '', '#AlHadaf #Thobe #Jubba #জুব্বা'
+    ].filter(x => x !== '').join('\n').replace(/\n#/, '\n\n#');
+    return [
+      `✨ ${p.name_en}${p.color_en ? ' — ' + p.color_en : ''}`,
+      `💰 Price: BDT ${Number(p.price).toLocaleString('en-IN')}${p.compare_price ? ` (was BDT ${Number(p.compare_price).toLocaleString('en-IN')})` : ''}`,
+      sizes ? `📏 Sizes: ${sizes}` : '', ...feats.map(x => '✔️ ' + x),
+      p.made_to_order ? '🧵 Made to order for you' : '',
+      '🚚 Cash on delivery all over Bangladesh', `🛒 Order: ${link}`, `Code: ${p.code}`, '', '#AlHadaf #Thobe #Jubba'
+    ].filter(x => x !== '').join('\n').replace(/\n#/, '\n\n#');
+  }
+  async function fbShareCard(p) {
+    const el = $('#fbCard'); if (!el) return;
+    const st = await api('facebook').catch(() => ({ ready: false, posts: [] }));
+    const link = location.origin + '/p/' + encodeURIComponent(p.code);
+    const mine = (st.posts || []).filter(x => x.product_code === p.code);
+    el.innerHTML = `<h2>Share on Facebook</h2>
+      <p class="muted small">Edit the text if you like, then post. The link opens this product on the website, and Facebook shows its photo.</p>
+      <div class="row-btns" style="margin-bottom:8px"><button type="button" class="btn ghost sm" data-fblang="en">English text</button><button type="button" class="btn ghost sm" data-fblang="bn">বাংলা text</button></div>
+      <label class="field"><span>Post text</span><textarea id="fbMsg" rows="9">${esc(fbCaption(p, 'en'))}</textarea></label>
+      ${st.ready ? `<label class="field"><span>Post as</span><select id="fbMode"><option value="photos">Photos (up to 4) + text</option><option value="link">Link with preview + text</option></select></label>` : ''}
+      <div class="row-btns">
+        ${st.ready ? '<button type="button" class="btn primary" id="fbPostBtn">Post to Facebook Page</button>' : ''}
+        <button type="button" class="btn ${st.ready ? 'ghost' : 'primary'}" id="fbCopy">Copy text</button>
+        <a class="btn ghost" id="fbShare" target="_blank" rel="noopener" href="https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(link)}">Open Facebook share</a>
+      </div>
+      <p class="muted small" id="fbNote">${st.ready ? 'Posts straight to your Facebook Page.' : 'Copy the text, press <b>Open Facebook share</b>, choose <b>Share to a Page</b> › your Page, paste the text and post.'}</p>
+      ${st.ready ? '' : `<details class="muted small"><summary>Post straight to the Page with one click (one-time setup)</summary>
+        <ol><li>On <b>developers.facebook.com</b>, create an app (type Business) with the Facebook account that manages the Page.</li>
+        <li>Open <b>Tools › Graph API Explorer</b>, pick the app, choose <b>Get Page Access Token</b> for your Page, and allow <b>pages_manage_posts</b> and <b>pages_read_engagement</b>.</li>
+        <li>Make the token long-lived (Access Token Debugger › <b>Extend Access Token</b>), then get the Page token again from <b>me/accounts</b>.</li>
+        <li>In Cloudflare › al-hadaf › Settings › Variables and Secrets, add <b>FB_PAGE_ID</b> (the Page ID) and <b>FB_PAGE_TOKEN</b> (the Page token) as type <b>Secret</b>.</li>
+        <li>Reload this page: a <b>Post to Facebook Page</b> button appears.</li></ol></details>`}
+      ${mine.length ? `<h3 class="sub">Posted before</h3><ul class="mini-list">${mine.slice(0, 5).map(x => `<li><div class="exp-li"><span>${esc(x.created_at.slice(0, 16))} · ${esc(x.created_by || '')} · ${esc(x.mode)}</span>${x.url ? `<a class="link" href="${esc(x.url)}" target="_blank" rel="noopener">Open post</a>` : ''}</div></li>`).join('')}</ul>` : ''}`;
+    el.querySelectorAll('[data-fblang]').forEach(b => b.onclick = () => { $('#fbMsg').value = fbCaption(p, b.dataset.fblang); });
+    $('#fbCopy').onclick = async () => {
+      try { await navigator.clipboard.writeText($('#fbMsg').value); toast('Text copied'); }
+      catch (e) { $('#fbMsg').select(); document.execCommand('copy'); toast('Text copied'); }
+    };
+    const post = $('#fbPostBtn');
+    if (post) post.onclick = async () => {
+      if (!await invConfirm('Post this product to your Facebook Page now? Everyone who follows the Page can see it.')) return;
+      post.disabled = true; post.textContent = 'Posting…';
+      try {
+        const r = await api('facebook/post', { method: 'POST', body: { code: p.code, message: $('#fbMsg').value, mode: $('#fbMode').value } });
+        toast(r.mode === 'photos' ? 'Posted with photos' : 'Posted with link');
+        fbShareCard(p);
+      } catch (err) { fail(err); post.disabled = false; post.textContent = 'Post to Facebook Page'; }
+    };
   }
 
   function nextCode() {

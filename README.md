@@ -33,6 +33,8 @@ Example: investor BDT 150,000 + own capital BDT 250,000 = BDT 400,000 pool (inve
 
 Own capital's share = its funding-% part + whatever the investor terms leave, so all shares add up to pool net.
 
+**Share on Facebook** (Products › open a product › bottom card). Ready-made post text in English or Bangla (name, colour, price, sizes, features, COD, product link, hashtags), *Copy text* and *Open Facebook share* work right away. For one-click posting straight to the Page add two Cloudflare secrets: `FB_PAGE_ID` and `FB_PAGE_TOKEN` (Page access token with pages_manage_posts). Posts go up with up to 4 photos, or as a link post if Facebook refuses the photos; each post is listed under the product and in the Activity log.
+
 **Made to order products.** Tick *Made to order (never sold out)* on a product (on by default for new products). Every size stays available on the website, and website orders, shop sales, edits, cancels and deletes never change its size stock. It is left out of low-stock lists and stock worth.
 
 **Menus** show only categories that have products; an empty category page still opens from a direct link.

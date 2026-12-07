@@ -463,5 +463,12 @@ assert.ok(ov.periodIn >= ov.periodInvestIn);
 assert.equal(ov.totalOut.all, one("SELECT COALESCE(SUM(amount),0) AS v FROM acc_entries WHERE type='out'").v, 'total khoroch since start');
 assert.equal(ov.totalOut.all, ov.totalOut.goods + ov.totalOut.machine + ov.totalOut.running + ov.totalOut.investorPayout + ov.totalOut.partnerPayout + ov.totalOut.loan, 'khoroch parts add up');
 
+// Dashboard: courier COD not delivered yet is shown apart from hand-sale due.
+sql(`INSERT INTO orders (order_no, created_at, name, phone, address, area, payment, items, subtotal, delivery, total, status, lang,
+     discount, bundle_off, channel, delivery_mode, paid_amount, cancel_type, courier_cost)
+   VALUES ('COD-1', '2026-04-11 04:00:00', 'Test', '01000000000', 'Dhaka', 'inside', 'cod', '[]', 2100, 0, 1800, 'confirmed', 'en', 300, 0, 'facebook', 'courier', 0, '', 100)`);
+const st = await call('/api/admin/stats');
+assert.ok(st.codPending.n >= 1 && st.codPending.v >= 1800, 'courier COD pending counted');
+
 if (process.env.SHOW_AUDIT) console.log(JSON.stringify(ck.items.filter(i => i.area === 'investments').map(i => [i.level, i.title]), null, 1));
 console.log('investment pool tests passed');

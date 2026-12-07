@@ -495,5 +495,34 @@ assert.equal(one('SELECT stock FROM product_sizes WHERE id=?', mtoM).stock, 0);
 const st2 = await call('/api/admin/stats');
 assert.ok(!st2.lowStock.some(z => z.code === 'AH-MTO'), 'made-to-order is not in low stock');
 
+// Facebook Page post from admin (Graph API mocked; nothing leaves this test).
+let fbNotReady = await callRaw('/api/admin/facebook/post', 'POST', { code: 'AH-MTO', message: 'Hello' });
+assert.equal(fbNotReady.ok, false, 'post refused until FB secrets exist');
+assert.equal((await call('/api/admin/facebook')).ready, false);
+env.FB_PAGE_ID = '123'; env.FB_PAGE_TOKEN = 'test-token';
+sql("UPDATE products SET images='[\"a1.webp\",\"a2.webp\"]' WHERE code='AH-MTO'");
+const realFetch = globalThis.fetch, fbCalls = [];
+let failPhotos = false;
+globalThis.fetch = async (u, opt) => {
+  if (String(u).startsWith('https://graph.facebook.com/')) {
+    const f = Object.fromEntries(new URLSearchParams(opt.body)); fbCalls.push([String(u).slice(27), f]);
+    if (String(u).endsWith('/photos')) return failPhotos ? new Response(JSON.stringify({ error: { message: 'bad image' } }), { status: 400 }) : new Response(JSON.stringify({ id: 'ph' + fbCalls.length }));
+    return new Response(JSON.stringify({ id: '123_' + fbCalls.length }));
+  }
+  return realFetch(u, opt);
+};
+const fp = await call('/api/admin/facebook/post', 'POST', { code: 'AH-MTO', message: 'New thobe', mode: 'photos' });
+assert.equal(fp.mode, 'photos');
+assert.deepEqual(fbCalls.map(c => c[0]), ['123/photos', '123/photos', '123/feed']);
+assert.ok(fbCalls[0][1].url.endsWith('/img/a1.webp') && fbCalls[0][1].published === 'false');
+assert.ok(fbCalls[2][1]['attached_media[1]'] && fbCalls[2][1].message.includes('/p/AH-MTO'), 'feed has both photos and the product link');
+fbCalls.length = 0; failPhotos = true;
+const fl = await call('/api/admin/facebook/post', 'POST', { code: 'AH-MTO', message: 'Again', mode: 'photos' });
+assert.equal(fl.mode, 'link', 'falls back to a link post when photos fail');
+assert.ok(fbCalls.at(-1)[1].link.endsWith('/p/AH-MTO'));
+const fs = await call('/api/admin/facebook');
+assert.equal(fs.ready, true); assert.equal(fs.posts.length, 2); assert.ok(fs.posts[0].url.startsWith('https://www.facebook.com/123_'));
+globalThis.fetch = realFetch; delete env.FB_PAGE_ID; delete env.FB_PAGE_TOKEN;
+
 if (process.env.SHOW_AUDIT) console.log(JSON.stringify(ck.items.filter(i => i.area === 'investments').map(i => [i.level, i.title]), null, 1));
 console.log('investment pool tests passed');

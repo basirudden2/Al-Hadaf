@@ -220,8 +220,49 @@ const MIGRATIONS = [
   `ALTER TABLE products ADD COLUMN made_to_order INTEGER DEFAULT 0`,
   // Facebook Page posts made from admin (one row per post).
   `CREATE TABLE IF NOT EXISTS fb_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, product_code TEXT NOT NULL, post_id TEXT DEFAULT '', mode TEXT DEFAULT '',
-    message TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP)`
+    message TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
+  // Order numbers in sequence (AH-0001, AH-0002 …) so the number shows how many orders there are.
+  `CREATE TABLE IF NOT EXISTS counters (k TEXT PRIMARY KEY, v INTEGER NOT NULL DEFAULT 0)`,
+  `ALTER TABLE orders ADD COLUMN old_order_no TEXT DEFAULT ''`
 ];
+const fmtOrderNo = n => 'AH-' + String(n).padStart(4, '0');
+// Next order number. Starts after the highest AH-#### already used; skips any number already taken.
+async function nextOrderNo(env) {
+  const D = env.DB;
+  for (let i = 0; i < 5; i++) {
+    const r = await D.prepare(`INSERT INTO counters (k, v) VALUES ('order', MAX((SELECT COALESCE(MAX(CAST(substr(order_no, 4) AS INTEGER)), 0) FROM orders WHERE order_no GLOB 'AH-[0-9][0-9][0-9][0-9]*'),
+        (SELECT COUNT(*) FROM orders WHERE order_no NOT GLOB 'AH-[0-9][0-9][0-9][0-9]*')) + 1)
+      ON CONFLICT(k) DO UPDATE SET v = v + 1 RETURNING v`).first();
+    const no = fmtOrderNo(r.v);
+    if (!(await D.prepare('SELECT 1 AS x FROM orders WHERE order_no = ?').bind(no).first())) return no;
+  }
+  throw new Error('Could not make a new order number.');
+}
+// One-time: give old orders (AH + date + random) numbers in sequence by order date. Keeps the old number for search and tracking.
+async function renumberOrders(req, env, user) {
+  if (!['super', 'admin'].includes(user.role)) return bad('Only an admin can renumber orders.', 403);
+  const D = env.DB, b = await readJson(req) || {};
+  const all = (await D.prepare('SELECT id, order_no, created_at FROM orders ORDER BY created_at, id').all()).results;
+  const isNew = no => /^AH-\d{4,}$/.test(no);
+  const old = all.filter(o => !isNew(o.order_no));
+  if (!old.length) return json({ ok: true, changed: 0, map: [] });
+  const firstNew = Math.min(...all.filter(o => isNew(o.order_no)).map(o => int(o.order_no.slice(3))), Infinity);
+  if (old.length >= firstNew) return bad('New numbers already start at ' + fmtOrderNo(firstNew) + '; the old orders do not fit before it.');
+  const map = old.map((o, i) => ({ id: o.id, from: o.order_no, to: fmtOrderNo(i + 1) }));
+  if (b.dry) return json({ ok: true, dry: true, map });
+  const ops = [];
+  for (const m of map) {
+    ops.push(D.prepare('UPDATE orders SET old_order_no = order_no, order_no = ? WHERE id = ?').bind(m.to, m.id));
+    ops.push(D.prepare('UPDATE acc_entries SET order_no = ? WHERE order_no = ?').bind(m.to, m.from));
+    ops.push(D.prepare('UPDATE acc_entries SET ref = ? WHERE ref = ?').bind(m.to, m.from));
+    ops.push(D.prepare("UPDATE acc_entries SET note = REPLACE(note, ?, ?) WHERE note LIKE '%' || ? || '%'").bind(m.from, m.to, m.from));
+    ops.push(D.prepare('UPDATE lot_allocations SET order_no = ? WHERE order_id = ?').bind(m.to, m.id));
+  }
+  ops.push(D.prepare("INSERT INTO counters (k, v) VALUES ('order', ?) ON CONFLICT(k) DO UPDATE SET v = MAX(v, excluded.v)").bind(map.length));
+  await D.batch(ops);
+  await audit(env, user, 'EDIT', 'orders', 'renumber', 'Renumbered orders: ' + map.map(m => `${m.from}→${m.to}`).join(', '));
+  return json({ ok: true, changed: map.length, map });
+}
 // Stock updates skip made-to-order products (their size stock is not used).
 const NOT_MTO = ' AND product_id NOT IN (SELECT id FROM products WHERE made_to_order = 1)';
 const MTO_STOCK = 99;
@@ -626,6 +667,7 @@ async function adminApi(req, env, path, m, url, ctx, user) {
   }
   if (res === 'orders') {
     if (m === 'GET') return adminOrders(env, url);
+    if (m === 'POST' && path.split('/')[1] === 'renumber') return renumberOrders(req, env, user);
     if (m === 'PUT' && id && path.split('/')[2] === 'edit') return editOrder(req, env, id, user);
     if (m === 'PUT' && id) return updateOrder(req, env, id, ctx);
     if (m === 'DELETE' && id) return deleteOrder(env, id);
@@ -782,8 +824,7 @@ async function createOrder(req, env, ctx) {
     if (c.row.kind === 'free_ship') { discount = delivery; } else discount = c.discount;
   }
   const total = Math.max(0, subtotal + delivery - discount - bundleOff);
-  const now = new Date(Date.now() + 6 * 3600e3); // Bangladesh time for the number
-  const orderNo = 'AH' + now.toISOString().slice(2, 10).replace(/-/g, '') + String(Math.floor(Math.random() * 9000) + 1000);
+  const orderNo = await nextOrderNo(env);
   const createdOrder = await D.prepare(`INSERT INTO orders (order_no, name, phone, address, area, payment, trx, note, items, subtotal, delivery, total, lang, discount, coupon, bundle_off)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(orderNo, name, phone, address, area, payment, trx, note, JSON.stringify(lineItems), subtotal, delivery, total, lang, discount, couponCode, bundleOff).run();
   await syncInvestmentOrderSafe(env, createdOrder.meta.last_row_id);
@@ -831,7 +872,7 @@ async function trackOrder(env, url) {
   const no = str(url.searchParams.get('no'), 30).toUpperCase();
   const phone = str(url.searchParams.get('phone'), 20).replace(/\D/g, '').slice(-11);
   if (!no || phone.length !== 11) return bad('Enter your order number and mobile number.');
-  const o = await env.DB.prepare('SELECT order_no, created_at, phone, status, items, total, delivery, payment, tracking_code FROM orders WHERE order_no = ?').bind(no).first();
+  const o = await env.DB.prepare('SELECT order_no, created_at, phone, status, items, total, delivery, payment, tracking_code FROM orders WHERE order_no = ? OR old_order_no = ? ORDER BY id DESC LIMIT 1').bind(no, no).first();
   if (!o || o.phone.replace(/\D/g, '').slice(-11) !== phone) return bad('No order found with this number and phone.', 404);
   return json({ orderNo: o.order_no, createdAt: o.created_at, status: o.status, total: o.total, delivery: o.delivery, payment: o.payment, tracking: o.tracking_code || '',
     items: JSON.parse(o.items || '[]').map(l => ({ name: l.name, color: l.color, size: l.size, qty: l.qty, custom: !!l.custom })) });
@@ -1076,7 +1117,7 @@ async function adminOrders(env, url) {
   const q = str(url.searchParams.get('q'), 40);
   let sql = 'SELECT * FROM orders', where = [], args = [];
   if (ORDER_STATUSES.includes(status)) { where.push('status = ?'); args.push(status); }
-  if (q) { where.push('(order_no LIKE ? OR phone LIKE ? OR name LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
+  if (q) { where.push("(order_no LIKE ? OR COALESCE(old_order_no, '') LIKE ? OR phone LIKE ? OR name LIKE ?)"); args.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`); }
   if (url.searchParams.get('custom') === '1') where.push(`items LIKE '%"custom":true%'`);
   const ch = str(url.searchParams.get('channel'), 20);
   if (ch) { where.push("COALESCE(channel, 'website') = ?"); args.push(ch); }
@@ -1719,7 +1760,7 @@ async function bkashCall(env, path, body) {
 async function bkashCreate(req, env, url) {
   if (!bkashReady(env)) return bad('Online bKash payment is not available right now.');
   const b = await readJson(req) || {};
-  const o = await env.DB.prepare('SELECT * FROM orders WHERE order_no = ?').bind(str(b.orderNo, 30)).first();
+  const o = await env.DB.prepare("SELECT * FROM orders WHERE order_no = ? OR (old_order_no != '' AND old_order_no = ?) ORDER BY id DESC LIMIT 1").bind(str(b.orderNo, 30), str(b.orderNo, 30)).first();
   if (!o || last11(o.phone) !== last11(b.phone)) return bad('Order not found.', 404);
   if (o.paid) return bad('This order is already paid.');
   if (o.status === 'cancelled') return bad('This order is cancelled.');
@@ -3304,7 +3345,7 @@ async function createSale(req, env, user, ctx) {
       return bad('Some items just ran out of stock. Check the sizes.');
     }
   }
-  const orderNo = 'AH' + day.slice(2).replace(/-/g, '') + String(Math.floor(Math.random() * 9000) + 1000);
+  const orderNo = await nextOrderNo(env);
   const payKinds = pays.length ? (await D.prepare(`SELECT id, kind FROM acc_accounts WHERE id IN (${pays.map(() => '?').join(',')})`).bind(...pays.map(p => p.account_id)).all()).results : [];
   const payment = paid >= total && payKinds.every(a => a.kind === 'bkash' || a.kind === 'nagad') && payKinds.length ? 'bkash' : 'cod';
   const created = `${day} ${bdNow().toISOString().slice(11, 19)}`;

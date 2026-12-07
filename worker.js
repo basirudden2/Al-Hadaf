@@ -1731,7 +1731,7 @@ async function seoPage(req, env, url) {
     if (c) { title = `${c.name_en} | Al Hadaf`; desc = `Shop ${c.name_en.toLowerCase()} at Al Hadaf. Cash on delivery all over Bangladesh.`; }
   }
   const canonical = origin + path;
-  const head = `<link rel="canonical" href="${xmlEsc(canonical)}"><meta property="og:url" content="${xmlEsc(canonical)}"><meta name="twitter:card" content="summary_large_image">`
+  const head = `<link rel="canonical" href="${xmlEsc(canonical)}"><meta name="twitter:card" content="summary_large_image">`
     + (ld ? `<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>` : '');
   return new HTMLRewriter()
     .on('title', { element(e) { if (title) e.setInnerContent(title); } })
@@ -1739,6 +1739,7 @@ async function seoPage(req, env, url) {
     .on('meta[property="og:title"]', { element(e) { if (title) e.setAttribute('content', title); } })
     .on('meta[property="og:description"]', { element(e) { if (desc) e.setAttribute('content', desc); } })
     .on('meta[property="og:image"]', { element(e) { e.setAttribute('content', image); } })
+    .on('meta[property="og:url"]', { element(e) { e.setAttribute('content', canonical); } })
     .on('meta[property="og:type"]', { element(e) { if (kind === 'p') e.setAttribute('content', 'product'); } })
     .on('head', { element(e) { e.append(head, { html: true }); } })
     .transform(new Response(page.body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' } }));

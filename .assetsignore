@@ -6,3 +6,4 @@ README.md
 products.js
 node_modules
 .wrangler
+tests

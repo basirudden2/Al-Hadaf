@@ -244,7 +244,7 @@
     const prices = Object.fromEntries(PRODUCTS.map(p => [p.id, p]));
     const item = (g, k, hidden) => {
       const pid = g.href ? g.href.split('/').pop() : '', p = prices[pid];
-      const inner = `${imgTag(g.src, '', true, k < 6)}<span class="tg-cap"><b>${esc(p ? L(p.name) : g.caption)}</b>${p ? `<i>${money(p.price)}</i>` : ''}</span>`;
+      const inner = `${imgTag(g.src, p ? L(p.name) : (g.caption || 'Al Hadaf thobe'), true, k < 6)}<span class="tg-cap"><b>${esc(p ? L(p.name) : g.caption)}</b>${p ? `<i>${money(p.price)}</i>` : ''}</span>`;
       const tab = hidden ? 'tabindex="-1"' : '';
       return g.href ? `<a class="tg-item" href="${g.href}" ${tab} aria-label="${esc(g.caption)}">${inner}</a>`
         : `<button class="tg-item" data-gal="${k % list.length}" ${tab} aria-label="${esc(g.caption || t('photo'))}">${inner}</button>`;
@@ -725,7 +725,7 @@
         <div class="ghead"><div><h1>${t('galleryTitle')}</h1><p class="muted">${t('galleryIntro')}</p></div><span class="muted">${t('galCount', list.length)}</span></div>
         ${tabs.length > 2 ? `<div class="gtabs" role="tablist">${tabs.map(([k, l, n]) => `<button role="tab" data-gcat="${esc(k)}" aria-selected="${galCat === k}">${esc(l)} <small>${n}</small></button>`).join('')}</div>` : ''}
         ${list.length ? `<div class="ggrid">${list.map((g, i) => `<button class="gtile ${i % 9 === 0 && list.length > 4 ? 'big' : ''}" data-gopen="${g.id}" style="--d:${(i % 8) * 50}ms" aria-label="${esc(g.caption || t('photo') + ' ' + (i + 1))}">
-            ${imgTag(g.src, g.caption, true, i < 4)}
+            ${imgTag(g.src, g.caption || 'Al Hadaf thobe', true, i < 4)}
             ${g.spots.length ? `<span class="gt-shop">${t('shopLook')}</span>` : ''}
             ${g.caption ? `<span class="gt-cap">${esc(g.caption)}</span>` : ''}</button>`).join('')}</div>` : `<p class="muted">${t('galleryEmpty')}</p>`}
       </div>

@@ -177,22 +177,16 @@
       </div>
       <div class="pc-info">
         <div class="pc-title"><h3><a href="#/p/${p.id}">${esc(L(p.name))}</a></h3><span class="pc-code">${esc(p.id)}</span></div>
-        ${sib.length > 1 ? `<button class="pc-colors" data-colors aria-expanded="${!!open}">${t('colorsN', sib.length)}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
-          <div class="pc-sw" ${open ? '' : 'hidden'}>${sib.map(x => `<button class="pc-dot" data-swap="${esc(x.id)}" style="--sw:${esc(x.color.hex)}" aria-label="${esc(L(x.color))}" title="${esc(L(x.color))}" aria-current="${x.id === p.id}"></button>`).join('')}<span class="pc-cname">${esc(L(p.color))}</span></div>`
-          : `<p class="pc-sub">${esc(L(p.color))}</p>`}
+        <p class="pc-sub">${esc(L(p.color))}</p>
         <p class="pc-price"><strong>${money(p.price)}</strong>${off ? ` <s>${money(p.compare)}</s> <em>${off}% ${t('off')}</em>` : ''}</p>
         ${p.rating ? `<p class="card-rating">${starsHtml(p.rating.avg, 'sm')}<span>(${p.rating.count})</span></p>` : ''}
       </div>
     </div>`;
   }
   // প্রতিটি ডিজাইনের একটাই কার্ড; স্টকে থাকা রংটা আগে দেখায়
+  // Every colour is its own card (the shop wants all products visible). The product page still shows the other colours.
   function byDesign(list) {
-    const seen = new Map();
-    list.forEach(p => {
-      const cur = seen.get(p.group);
-      if (!cur || (stockOf(cur) === 0 && stockOf(p) > 0)) seen.set(p.group, p);
-    });
-    return [...seen.values()];
+    return list.slice().sort((a, b) => (stockOf(b) > 0) - (stockOf(a) > 0));
   }
 
   // ---------- দ্রুত কার্টে যোগ (সাইজ বেছে) ----------
@@ -265,7 +259,7 @@
       return `<a class="tile" href="#/c/${c.id}"><div class="tile-media">${p ? media(p, 0) : ''}</div><span>${esc(L(c.name))}</span></a>`;
     }).join('');
     const newOnes = PRODUCTS.filter(p => p.isNew);
-    const fresh = byDesign(newOnes.length ? newOnes : PRODUCTS).slice(0, 4);
+    const fresh = byDesign(newOnes.length ? newOnes : PRODUCTS).slice(0, 8);
     const combo = PRODUCTS.find(p => p.cat === 'father-son');
     return `
     ${topGallery()}

@@ -3284,9 +3284,10 @@ async function salesMeta(env) {
   ]);
   const by = {};
   sizes.results.forEach(z => (by[z.product_id] = by[z.product_id] || []).push({ id: z.id, label: z.label, stock: z.stock }));
-  const fin = await getFinance(env);
+  const [fin, shop] = await Promise.all([getFinance(env), getShop(env)]);
   return { channels: CHANNELS, accounts: accs.results, courierRates: { inside: fin.courier_inside, outside: fin.courier_outside },
-    products: prods.results.map(p => ({ id: p.id, code: p.code, name: p.name_en, color: p.color_en, hex: p.color_hex, price: p.price, image: imgs(p.images)[0] ? '/img/' + imgs(p.images)[0] : '', sizes: by[p.id] || [] })) };
+    deliveryRates: { inside: shop.delivery_inside, outside: shop.delivery_outside },
+    products: prods.results.map(p => ({ id: p.id, code: p.code, name: p.name_en, color: p.color_en, hex: p.color_hex, price: p.price, mto: !!p.made_to_order, image: imgs(p.images)[0] ? '/img/' + imgs(p.images)[0] : '', sizes: by[p.id] || [] })) };
 }
 
 // দোকান/ফেসবুক/হোয়াটসঅ্যাপের বিক্রি: অর্ডার হিসেবেই রাখা হয়, তাই রিপোর্ট, কাস্টমার, স্টক, লাভ সব এক জায়গায়
@@ -3322,7 +3323,8 @@ async function createSale(req, env, user, ctx) {
   }
   if (!lines.length) return bad('Add at least one item.');
   const subtotal = lines.reduce((t, l) => t + l.price * l.qty, 0);
-  const delivery = Math.max(0, int(b.delivery)), discount = Math.min(subtotal, Math.max(0, int(b.discount)));
+  // Delivery charge only when it goes by courier (a hand sale has no delivery).
+  const delivery = mode === 'courier' ? Math.max(0, int(b.delivery)) : 0, discount = Math.min(subtotal, Math.max(0, int(b.discount)));
   const total = subtotal + delivery - discount;
   // কুরিয়ারকে আসলে কত দিতে হলো, আর সেটা এখনই কোন অ্যাকাউন্ট থেকে দেওয়া হলো (খালি = পরে কুরিয়ার কেটে নেবে)
   const courierCost = mode === 'courier' && b.courier_cost !== '' && b.courier_cost != null ? Math.max(0, int(b.courier_cost)) : null;

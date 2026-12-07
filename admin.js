@@ -2836,10 +2836,14 @@
   async function saleForm() {
     SM = await api('sales/meta');
     if (!custList.length) { try { custList = await api('customers'); } catch (e) { custList = []; } }
-    const st = { lines: [], payments: [{ account_id: (SM.accounts.find(a => a.kind === 'cash') || SM.accounts[0] || {}).id, amount: '' }] };
+    const accOf = kind => (SM.accounts.find(a => a.kind === kind) || SM.accounts.find(a => a.kind === 'cash') || SM.accounts[0] || {}).id;
+    const st = { type: 'hand', lines: [], payments: [{ account_id: accOf('cash'), amount: '' }] };
     $('#main').innerHTML = `<div class="vroot"><div class="page-head"><div><h1>New sale</h1><p class="muted">For sales in the shop, on Facebook, WhatsApp or by phone. Stock, accounts and the customer’s history update by themselves.</p></div><a class="btn ghost" href="#sales">Sales report</a></div>
       <form id="saleF" class="sale-grid" autocomplete="off">
         <div class="sale-left">
+          <section class="card"><h2>Type of sale</h2>
+            <div class="pay-seg sale-type" role="group" aria-label="Type of sale">${[['hand', 'Hand cash / shop'], ['cod', 'Courier, cash on delivery'], ['prepaid', 'Courier, paid in advance'], ['due', 'Customer pays later (baki)']].map(([k, l], i) => `<button type="button" data-st="${k}" aria-pressed="${i === 0}">${l}</button>`).join('')}</div>
+            <p class="muted small" id="stHelp"></p></section>
           <section class="card"><h2>Items</h2>
             <div class="pick"><input type="search" id="pSearch" placeholder="Search product name, code or colour"><div id="pList" class="spick"></div></div>
             <div id="lines"></div>
@@ -2850,14 +2854,14 @@
             <div id="custHint" class="muted small"></div>
             <datalist id="custPhones">${custList.slice(0, 500).map(c => `<option value="${esc(c.phone)}">${esc(c.name)}</option>`).join('')}</datalist>
             <div class="g2"><label class="field"><span>Where was it sold</span><select name="channel">${Object.entries(SM.channels).filter(([k]) => k !== 'website').map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
-              <label class="field"><span>How it reaches the customer</span><select name="delivery_mode"><option value="handover">Customer took it now</option><option value="courier">Send by courier</option></select></label></div>
+              <label class="field" hidden><span>How it reaches the customer</span><select name="delivery_mode"><option value="handover">Customer took it now</option><option value="courier">Send by courier</option></select></label></div>
             <div id="addrBox" hidden><label class="field"><span>Address</span><textarea name="address" rows="2"></textarea></label>
               <div class="g2"><label class="field"><span>Area</span><select name="area"><option value="inside">Inside Dhaka</option><option value="outside">Outside Dhaka</option></select></label>
               <label class="field"><span>Delivery charge</span><input type="number" name="delivery" min="0" value="0"></label></div>
               <div class="g2"><label class="field"><span>Courier cost <small>what you pay the courier</small></span><input type="number" name="courier_cost" min="0" id="cCost"></label>
               <label class="field"><span>Courier paid</span><select name="courier_paid_from"><option value="">Not yet (courier will cut it later)</option>${SM.accounts.map(a => `<option value="${a.id}">Now, from ${esc(a.name)}</option>`).join('')}</select></label></div>
               <p class="muted small" id="cKeep"></p>
-              <label class="field"><span>The money not paid now will be</span><select name="due_from"><option value="courier">Collected by the courier (cash on delivery)</option><option value="customer">Paid by the customer later (baki)</option></select></label></div>
+              <label class="field" hidden><span>The money not paid now will be</span><select name="due_from"><option value="courier">Collected by the courier (cash on delivery)</option><option value="customer">Paid by the customer later (baki)</option></select></label></div>
             <div class="g2"><label class="field"><span>Date <small>change it to enter an old sale</small></span><input type="date" name="day" value="${todayBD()}"></label>
               <label class="field"><span>Sold by</span><input name="sold_by" value="${esc(ME.user.name)}"></label></div>
             <label class="field"><span>Note <small>optional</small></span><input name="note"></label></section>
@@ -2868,20 +2872,52 @@
           <label class="field inline"><span>Discount</span><input type="number" name="discount" min="0" value="0"></label>
           <p class="row big"><span>Total</span><b id="sTot">৳ 0</b></p>
           <div class="pay-seg" role="group" aria-label="Payment">${[['full', 'Paid in full'], ['part', 'Part paid'], ['none', 'Not paid (due)']].map(([k, l], i) => `<button type="button" data-ps="${k}" aria-pressed="${i === 0}">${l}</button>`).join('')}</div>
+          <p class="muted small" id="payLbl" hidden></p>
           <div id="pays"></div>
           <button type="button" class="text-btn" id="addPay">+ Split payment (cash + bKash…)</button>
           <p class="row"><span id="sDueL">Due (baki)</span><b id="sDue">৳ 0</b></p>
+          <p class="small sale-what" id="sWhat"></p>
           <p class="err" id="sErr" hidden></p>
           <button class="btn primary block" type="submit" id="sSave">Save sale</button>
-          <p class="muted small">Leave the amount lower than the total if the customer will pay the rest later.</p>
+          <p class="muted small" id="partHint">Leave the amount lower than the total if the customer will pay the rest later.</p>
         </aside>
       </form></div>`;
     const f = $('#saleF');
+    const accName = id => (SM.accounts.find(a => a.id === Number(id)) || {}).name || 'the account';
+    const TYPE_HELP = {
+      hand: 'The customer takes it now and pays now (cash, bKash…). Saved as Delivered and the money goes into the account.',
+      cod: 'Sent by courier. The courier collects the money from the customer. Nothing goes into the accounts now, except any advance.',
+      prepaid: 'Sent by courier. The customer already paid (usually bKash), so the courier collects nothing.',
+      due: 'The customer takes it now and pays later. It shows under Due; press “Collect due” when the money comes.'
+    };
+    const setType = k => {
+      st.type = k;
+      f.querySelectorAll('[data-st]').forEach(x => x.setAttribute('aria-pressed', x.dataset.st === k));
+      const courier = k === 'cod' || k === 'prepaid';
+      f.delivery_mode.value = courier ? 'courier' : 'handover';
+      f.due_from.value = 'courier';
+      $('#addrBox').hidden = !courier;
+      $('#stHelp').textContent = TYPE_HELP[k];
+      const seg = f.querySelector('.pay-seg:not(.sale-type)');
+      seg.hidden = k !== 'hand';
+      seg.querySelectorAll('[data-ps]').forEach(x => x.setAttribute('aria-pressed', x.dataset.ps === 'full'));
+      $('#partHint').hidden = k !== 'hand';
+      $('#payLbl').hidden = k !== 'cod' && k !== 'prepaid';
+      $('#payLbl').textContent = k === 'cod' ? 'Advance received (optional, e.g. delivery charge by bKash):' : 'Paid in advance into:';
+      if (k === 'hand') { st.payTouched = false; st.payments = [{ account_id: accOf('cash'), amount: '' }]; }
+      if (k === 'prepaid') { st.payTouched = false; st.payments = [{ account_id: accOf('bkash'), amount: '' }]; }
+      if (k === 'cod') { st.payTouched = true; st.payments = [{ account_id: accOf('bkash'), amount: 0 }]; }
+      if (k === 'due') { st.payTouched = true; st.payments = [{ account_id: accOf('cash'), amount: 0 }]; }
+      $('#pays').hidden = k === 'due'; $('#addPay').hidden = k === 'due' || k === 'cod';
+      if (courier && !st.delTouched && SM.deliveryRates) f.delivery.value = SM.deliveryRates[f.area.value === 'outside' ? 'outside' : 'inside'] ?? 0;
+      if (!courier) { f.delivery.value = 0; st.delTouched = false; }
+      drawPays(); sync();
+    };
     const tot = () => { const sub = st.lines.reduce((t, l) => t + (Number(l.price) || 0) * (Number(l.qty) || 0), 0); const dis = Math.min(sub, Number(f.discount.value) || 0), del = f.delivery_mode.value === 'courier' ? Number(f.delivery.value) || 0 : 0; return { sub, total: sub - dis + del }; };
     const drawLines = () => {
       $('#lines').innerHTML = st.lines.length ? `<table class="tbl lines"><thead><tr><th>Item</th><th>Size</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th><th></th></tr></thead><tbody>${st.lines.map((l, i) => `<tr>
         <td>${l.sizeId ? `<b>${esc(l.name)}</b><span class="muted block">${esc(l.code)} · ${esc(l.color)}</span>` : `<input data-l="${i}" data-k="name" value="${esc(l.name)}" placeholder="Item name">`}</td>
-        <td>${l.sizeId ? `<select data-l="${i}" data-k="sizeId">${l.sizes.map(z => `<option value="${z.id}" ${z.id === l.sizeId ? 'selected' : ''} ${z.stock <= 0 && z.id !== l.sizeId ? 'disabled' : ''}>${esc(z.label)} (${z.stock})</option>`).join('')}</select>` : '<span class="muted">—</span>'}</td>
+        <td>${l.sizeId ? `<select data-l="${i}" data-k="sizeId">${l.sizes.map(z => `<option value="${z.id}" ${z.id === l.sizeId ? 'selected' : ''} ${z.stock <= 0 && z.id !== l.sizeId ? 'disabled' : ''}>${esc(z.label)}${l.mto ? '' : ` (${z.stock})`}</option>`).join('')}</select>` : '<span class="muted">—</span>'}</td>
         <td class="r"><input type="number" min="1" class="num" data-l="${i}" data-k="qty" value="${l.qty}"></td>
         <td class="r"><input type="number" min="0" class="num" data-l="${i}" data-k="price" value="${l.price}"></td>
         <td class="r">${money((Number(l.price) || 0) * (Number(l.qty) || 0))}</td><td><button type="button" class="icon" data-rm="${i}" aria-label="Remove">×</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted small empty-lines">Search above and tap a product to add it.</p>';
@@ -2898,6 +2934,12 @@
       $('#sSub').textContent = money(t.sub); $('#sTot').textContent = money(t.total); $('#sDue').textContent = money(Math.max(0, t.total - paid));
       $('#sDue').className = t.total - paid > 0 ? 'down' : '';
       $('#sDueL').textContent = f.delivery_mode.value === 'courier' && f.due_from.value === 'courier' ? 'Courier collects (COD)' : 'Due (baki)';
+      const left = Math.max(0, t.total - paid), acc1 = accName((st.payments[0] || {}).account_id);
+      $('#sWhat').innerHTML = !t.total ? '' : st.type === 'hand'
+        ? (left ? `<b>${money(paid)}</b> goes into ${esc(acc1)} now, <b class="down">${money(left)}</b> stays due from the customer.` : `<b>${money(paid)}</b> goes into ${esc(acc1)} now. Saved as Delivered.`)
+        : st.type === 'cod' ? `${paid ? `Advance <b>${money(paid)}</b> goes into ${esc(acc1)} now. ` : ''}The courier collects <b>${money(left)}</b> from the customer. Saved as Confirmed; when it is Delivered, the money shows under “Courier owes you”.`
+        : st.type === 'prepaid' ? (left ? `<b>${money(paid)}</b> paid into ${esc(acc1)}. <b class="down">The courier still collects ${money(left)}</b> (enter the full amount if all was paid).` : `<b>${money(paid)}</b> paid into ${esc(acc1)}. The courier collects nothing. Saved as Confirmed until you send it.`)
+        : `Nothing comes in now. <b class="down">${money(t.total)}</b> stays due from ${esc(f.name.value || 'the customer')}.`;
       // কুরিয়ার খরচ: এলাকার রেট নিজে বসে, হাতে বদলালে সেটাই থাকে
       if (!st.costTouched && SM.courierRates) f.courier_cost.value = SM.courierRates[f.area.value === 'outside' ? 'outside' : 'inside'] ?? '';
       const cc = Number(f.courier_cost.value) || 0;
@@ -2906,13 +2948,13 @@
     const plist = q => {
       q = q.trim().toLowerCase();
       const list = SM.products.filter(p => !q || [p.name, p.code, p.color].join(' ').toLowerCase().includes(q)).slice(0, 12);
-      $('#pList').innerHTML = list.map(p => `<button type="button" class="pitem" data-add="${p.id}"><span class="pi-img" style="--c:${esc(p.hex || '#ddd')}">${p.image ? `<img src="${esc(p.image)}" alt="">` : ''}</span><span><b>${esc(p.name)}</b><small>${esc(p.code)} · ${esc(p.color || '')} · ${money(p.price)}</small><small>${p.sizes.map(z => `${esc(z.label)}:${z.stock}`).join(' ')}</small></span></button>`).join('') || '<p class="muted small">No product found.</p>';
+      $('#pList').innerHTML = list.map(p => `<button type="button" class="pitem" data-add="${p.id}"><span class="pi-img" style="--c:${esc(p.hex || '#ddd')}">${p.image ? `<img src="${esc(p.image)}" alt="">` : ''}</span><span><b>${esc(p.name)}</b><small>${esc(p.code)} · ${esc(p.color || '')} · ${money(p.price)}</small><small>${p.mto ? 'Made to order · any size' : p.sizes.map(z => `${esc(z.label)}:${z.stock}`).join(' ')}</small></span></button>`).join('') || '<p class="muted small">No product found.</p>';
     };
     plist('');
     $('#pSearch').oninput = e => plist(e.target.value);
     $('#pList').onclick = e => { const b = e.target.closest('[data-add]'); if (!b) return; const p = SM.products.find(x => x.id === Number(b.dataset.add)); const z = p.sizes.find(x => x.stock > 0) || p.sizes[0];
       if (!z) return toast('This product has no sizes.', true);
-      st.lines.push({ sizeId: z.id, sizes: p.sizes, name: p.name, code: p.code, color: p.color, qty: 1, price: p.price }); drawLines(); };
+      st.lines.push({ sizeId: z.id, sizes: p.sizes, mto: p.mto, name: p.name, code: p.code, color: p.color, qty: 1, price: p.price }); drawLines(); };
     $('#addOther').onclick = () => { st.lines.push({ name: '', qty: 1, price: '' }); drawLines(); };
     $('#lines').oninput = e => { const el = e.target, i = el.dataset.l; if (i == null) return; const k = el.dataset.k; st.lines[i][k] = k === 'sizeId' ? Number(el.value) : el.value;
       if (k !== 'name') { const cell = el.closest('tr').children[4]; cell.textContent = money((Number(st.lines[i].price) || 0) * (Number(st.lines[i].qty) || 0)); } sync(); };
@@ -2921,7 +2963,7 @@
     $('#pays').oninput = e => { const el = e.target, i = el.dataset.p; if (i == null) return; st.payments[i][el.dataset.k] = el.value; if (el.dataset.k === 'amount') st.payTouched = true; sync(); };
     $('#pays').onchange = $('#pays').oninput;
     $('#pays').onclick = e => { const b = e.target.closest('[data-prm]'); if (b) { st.payments.splice(Number(b.dataset.prm), 1); drawPays(); sync(); } };
-    $('#saleF').querySelector('.pay-seg').onclick = e => {
+    $('#saleF').querySelector('.pay-seg:not(.sale-type)').onclick = e => {
       const b = e.target.closest('[data-ps]'); if (!b) return;
       $('#saleF').querySelectorAll('[data-ps]').forEach(x => x.setAttribute('aria-pressed', x === b));
       const k = b.dataset.ps, t = tot();
@@ -2932,18 +2974,25 @@
       drawPays(); sync(); if (k === 'part') { const i = $('#pays input'); if (i) i.focus(); }
     };
     $('#addPay').onclick = () => { st.payTouched = true; st.payments.push({ account_id: (SM.accounts.find(a => a.kind === 'bkash') || SM.accounts[0]).id, amount: '' }); drawPays(); };
-    f.discount.oninput = sync; f.delivery.oninput = sync; f.area.onchange = sync;
+    f.querySelector('.sale-type').onclick = e => { const b = e.target.closest('[data-st]'); if (b) setType(b.dataset.st); };
+    f.discount.oninput = sync; f.delivery.oninput = () => { st.delTouched = true; sync(); };
+    f.area.onchange = () => { if (!st.delTouched && SM.deliveryRates) f.delivery.value = SM.deliveryRates[f.area.value === 'outside' ? 'outside' : 'inside'] ?? 0; sync(); };
+    f.name.oninput = sync;
     f.courier_cost.oninput = () => { st.costTouched = true; sync(); };
     f.delivery_mode.onchange = () => { $('#addrBox').hidden = f.delivery_mode.value !== 'courier'; sync(); };
     f.due_from.onchange = sync;
     f.phone.oninput = () => { const ph = f.phone.value.replace(/\D/g, '').slice(-11), c = custList.find(x => x.phone === ph);
       $('#custHint').innerHTML = c ? `Returning customer: <b>${esc(c.name)}</b> · bought ${c.orders - c.cancelled} times · spent ${money(c.spent)}${c.due ? ` · <b class="down">due ${money(c.due)}</b>` : ''}` : (ph.length === 11 ? 'New customer' : '');
       if (c && !f.name.value) f.name.value = c.name; if (c && c.address && !f.address.value) f.address.value = c.address; };
-    drawLines(); drawPays();
+    drawLines(); drawPays(); setType('hand');
     f.onsubmit = async e => {
       e.preventDefault();
-      const body = { ...Object.fromEntries(new FormData(f)), items: st.lines.map(l => l.sizeId ? { sizeId: l.sizeId, qty: l.qty, price: l.price } : { name: l.name, qty: l.qty, price: l.price }), payments: st.payments };
-      $('#sSave').disabled = true; $('#sErr').hidden = true;
+      const body = { ...Object.fromEntries(new FormData(f)), items: st.lines.map(l => l.sizeId ? { sizeId: l.sizeId, qty: l.qty, price: l.price } : { name: l.name, qty: l.qty, price: l.price }), payments: st.payments.filter(p => Number(p.amount) > 0) };
+      $('#sErr').hidden = true;
+      const need = st.type === 'due' && !f.phone.value.trim() ? 'For a sale on baki, add the customer’s mobile number so you can find the due later.'
+        : (st.type === 'cod' || st.type === 'prepaid') && (!f.phone.value.trim() || f.address.value.trim().length < 5) ? 'For courier delivery, add the mobile number and the address.' : '';
+      if (need) { $('#sErr').textContent = need; $('#sErr').hidden = false; return; }
+      $('#sSave').disabled = true;
       try { const r = await api('sales', { method: 'POST', body }); toast(`Sale ${r.orderNo} saved${r.due ? ` · due ${money(r.due)}` : ''}`); location.hash = 'sales'; }
       catch (err) { $('#sErr').textContent = err.message; $('#sErr').hidden = false; $('#sSave').disabled = false; }
     };

@@ -33,7 +33,7 @@ Example: investor BDT 150,000 + own capital BDT 250,000 = BDT 400,000 pool (inve
 
 Own capital's share = its funding-% part + whatever the investor terms leave, so all shares add up to pool net.
 
-**Order numbers in sequence.** New orders (website and shop sales) are numbered AH-0001, AH-0002 … so the number shows how many orders there have been. Older orders were renumbered once by date (POST /api/admin/orders/renumber, admin only); the old number is kept in `old_order_no`, and order search, order tracking and bKash payment still accept it.
+**Order numbers in sequence.** New orders (website and shop sales) are numbered AHO-0001, AHO-0002 … (AHO = order, so they never look like product codes AH-1001 …) so the number shows how many orders there have been. Older orders were renumbered once by date (POST /api/admin/orders/renumber, admin only); the old number is kept in `old_order_no`, and order search, order tracking and bKash payment still accept it.
 
 **Share on Facebook** (Products › open a product › bottom card). Ready-made post text in English or Bangla (name, colour, price, sizes, features, COD, product link, hashtags), *Copy text* and *Open Facebook share* work right away. For one-click posting straight to the Page add two Cloudflare secrets: `FB_PAGE_ID` and `FB_PAGE_TOKEN` (Page access token with pages_manage_posts). Posts go up with up to 4 photos, or as a link post if Facebook refuses the photos; each post is listed under the product and in the Activity log.
 

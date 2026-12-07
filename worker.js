@@ -225,13 +225,14 @@ const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS counters (k TEXT PRIMARY KEY, v INTEGER NOT NULL DEFAULT 0)`,
   `ALTER TABLE orders ADD COLUMN old_order_no TEXT DEFAULT ''`
 ];
-const fmtOrderNo = n => 'AH-' + String(n).padStart(4, '0');
+const ORDER_PREFIX = 'AHO-'; // order numbers: AHO-0001 … (product codes are AH-1001 …)
+const fmtOrderNo = n => ORDER_PREFIX + String(n).padStart(4, '0');
 // Next order number. Starts after the highest AH-#### already used; skips any number already taken.
 async function nextOrderNo(env) {
   const D = env.DB;
   for (let i = 0; i < 5; i++) {
-    const r = await D.prepare(`INSERT INTO counters (k, v) VALUES ('order', MAX((SELECT COALESCE(MAX(CAST(substr(order_no, 4) AS INTEGER)), 0) FROM orders WHERE order_no GLOB 'AH-[0-9][0-9][0-9][0-9]*'),
-        (SELECT COUNT(*) FROM orders WHERE order_no NOT GLOB 'AH-[0-9][0-9][0-9][0-9]*')) + 1)
+    const r = await D.prepare(`INSERT INTO counters (k, v) VALUES ('order', MAX((SELECT COALESCE(MAX(CAST(substr(order_no, 5) AS INTEGER)), 0) FROM orders WHERE order_no GLOB 'AHO-[0-9][0-9][0-9][0-9]*'),
+        (SELECT COUNT(*) FROM orders WHERE order_no NOT GLOB 'AHO-[0-9][0-9][0-9][0-9]*')) + 1)
       ON CONFLICT(k) DO UPDATE SET v = v + 1 RETURNING v`).first();
     const no = fmtOrderNo(r.v);
     if (!(await D.prepare('SELECT 1 AS x FROM orders WHERE order_no = ?').bind(no).first())) return no;
@@ -243,16 +244,16 @@ async function renumberOrders(req, env, user) {
   if (!['super', 'admin'].includes(user.role)) return bad('Only an admin can renumber orders.', 403);
   const D = env.DB, b = await readJson(req) || {};
   const all = (await D.prepare('SELECT id, order_no, created_at FROM orders ORDER BY created_at, id').all()).results;
-  const isNew = no => /^AH-\d{4,}$/.test(no);
+  const isNew = no => /^AHO-\d{4,}$/.test(no);
   const old = all.filter(o => !isNew(o.order_no));
   if (!old.length) return json({ ok: true, changed: 0, map: [] });
-  const firstNew = Math.min(...all.filter(o => isNew(o.order_no)).map(o => int(o.order_no.slice(3))), Infinity);
+  const firstNew = Math.min(...all.filter(o => isNew(o.order_no)).map(o => int(o.order_no.slice(4))), Infinity);
   if (old.length >= firstNew) return bad('New numbers already start at ' + fmtOrderNo(firstNew) + '; the old orders do not fit before it.');
   const map = old.map((o, i) => ({ id: o.id, from: o.order_no, to: fmtOrderNo(i + 1) }));
   if (b.dry) return json({ ok: true, dry: true, map });
   const ops = [];
   for (const m of map) {
-    ops.push(D.prepare('UPDATE orders SET old_order_no = order_no, order_no = ? WHERE id = ?').bind(m.to, m.id));
+    ops.push(D.prepare("UPDATE orders SET old_order_no = CASE WHEN COALESCE(old_order_no, '') != '' THEN old_order_no ELSE order_no END, order_no = ? WHERE id = ?").bind(m.to, m.id));
     ops.push(D.prepare('UPDATE acc_entries SET order_no = ? WHERE order_no = ?').bind(m.to, m.from));
     ops.push(D.prepare('UPDATE acc_entries SET ref = ? WHERE ref = ?').bind(m.to, m.from));
     ops.push(D.prepare("UPDATE acc_entries SET note = REPLACE(note, ?, ?) WHERE note LIKE '%' || ? || '%'").bind(m.from, m.to, m.from));

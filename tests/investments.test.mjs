@@ -460,6 +460,8 @@ const ov = await call('/api/admin/acc/overview?from=2026-01-01&to=2026-01-31');
 assert.equal(ov.periodInvestIn, one("SELECT SUM(amount) AS v FROM acc_entries WHERE source='investment' AND type='in' AND day BETWEEN '2026-01-01' AND '2026-01-31'").v, 'investor capital is split out of joma');
 assert.ok(ov.periodInvestIn > 0);
 assert.ok(ov.periodIn >= ov.periodInvestIn);
+assert.equal(ov.totalOut.all, one("SELECT COALESCE(SUM(amount),0) AS v FROM acc_entries WHERE type='out'").v, 'total khoroch since start');
+assert.equal(ov.totalOut.all, ov.totalOut.goods + ov.totalOut.machine + ov.totalOut.running + ov.totalOut.investorPayout + ov.totalOut.partnerPayout + ov.totalOut.loan, 'khoroch parts add up');
 
 if (process.env.SHOW_AUDIT) console.log(JSON.stringify(ck.items.filter(i => i.area === 'investments').map(i => [i.level, i.title]), null, 1));
 console.log('investment pool tests passed');

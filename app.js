@@ -68,6 +68,8 @@
   const money = n => (lang === 'bn' ? '৳' : 'BDT ') + Number(n).toLocaleString('en-IN');
   const byId = id => PRODUCTS.find(p => p.id === id);
   const catOf = id => CATEGORIES.find(c => c.id === id);
+  // Menus show only categories that have products (empty ones stay reachable by link).
+  const navCats = () => CATEGORIES.filter(c => c.id === 'all' || !PRODUCTS.length || PRODUCTS.some(p => p.cat === c.id));
   const waLink = text => `https://wa.me/${SHOP.whatsapp}` + (text ? `?text=${encodeURIComponent(text)}` : '');
   const sizeHtml = s => esc(s.label);
   const starsHtml = (n, cls = '') => `<span class="stars ${cls}" role="img" aria-label="${t('stars', n)}">${[1, 2, 3, 4, 5].map(i => `<i class="${n >= i - .25 ? 'on' : n >= i - .75 ? 'half' : ''}"></i>`).join('')}</span>`;
@@ -258,7 +260,7 @@
 
   // ---------- pages ----------
   function pageHome() {
-    const tiles = CATEGORIES.filter(c => c.tile).map(c => {
+    const tiles = navCats().filter(c => c.tile).map(c => {
       const p = PRODUCTS.find(x => x.cat === c.id);
       return `<a class="tile" href="#/c/${c.id}"><div class="tile-media">${p ? media(p, 0) : ''}</div><span>${esc(L(c.name))}</span></a>`;
     }).join('');
@@ -1470,7 +1472,7 @@
   // ---------- chrome: nav, menu, footer ----------
   const extraLinks = () => [CUSTOM ? ['custom', t('customNav')] : null, allGallery().length ? ['gallery', t('galleryNav')] : null].filter(Boolean);
   function renderNav(active) {
-    $('#catNav').innerHTML = `<div class="wrap cat-nav-row">${CATEGORIES.map(c =>
+    $('#catNav').innerHTML = `<div class="wrap cat-nav-row">${navCats().map(c =>
       `<a href="#/c/${c.id}" ${c.id === active ? 'aria-current="page"' : ''}>${esc(L(c.name))}</a>`).join('')}${extraLinks().map(([k, l], i) =>
       `<a href="#/${k}" class="${i === 0 ? 'nav-gap' : ''}" ${k === active ? 'aria-current="page"' : ''}>${esc(l)}</a>`).join('')}</div>`;
   }
@@ -1503,7 +1505,7 @@
   function renderMenu() {
     $('#menuBody').innerHTML = `
       <div class="side-head"><span>${t('menu')}</span><button class="icon-btn" data-close aria-label="${t('close')}">×</button></div>
-      <nav class="menu-list">${CATEGORIES.map(c => `<a href="#/c/${c.id}" data-close>${esc(L(c.name))}</a>`).join('')}${extraLinks().map(([k, l]) => `<a href="#/${k}" data-close>${esc(l)}</a>`).join('')}</nav>
+      <nav class="menu-list">${navCats().map(c => `<a href="#/c/${c.id}" data-close>${esc(L(c.name))}</a>`).join('')}${extraLinks().map(([k, l]) => `<a href="#/${k}" data-close>${esc(l)}</a>`).join('')}</nav>
       <nav class="menu-list small">${FEATURES.otp ? `<a href="#/account" data-close>${t('account')}</a>` : ''}<a href="#/wishlist" data-close>${t('wishlist')}</a><a href="#/track" data-close>${t('trackNav')}</a>${['size-guide', 'exchange', 'contact'].map(s => `<a href="#/page/${s}" data-close>${STR[lang].pages[s]}</a>`).join('')}</nav>
       <button class="menu-install" data-install hidden>${t('installApp')}</button>
       ${socialRow('menu-socials')}

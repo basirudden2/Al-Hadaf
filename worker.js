@@ -208,15 +208,20 @@ const MIGRATIONS = [
   `ALTER TABLE investment_payouts ADD COLUMN acc_entry_id INTEGER`,
   `ALTER TABLE pool_expenses ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP`,
   `ALTER TABLE investment_payouts ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP`,
-  // Investor profit basis: 'pool' = profit % of the whole pool profit (chukti "mot profit er 25%"),
+  // Investor profit basis: 'pool' = profit % of the whole pool profit (agreement: "25% of total profit"),
   // 'own' = profit % of the investor's own funding-% part (older behaviour, kept for existing rows).
   // Loss is always shared by capital (funding %), then loss % applies (Mudaraba/Musharakah rule).
   `ALTER TABLE investments ADD COLUMN profit_basis TEXT DEFAULT 'own'`,
   // Range lots (made-to-order): one lot covers a price range (Low/Middle/High) and a list of
   // product codes, any size. No stock guard, because jubbas are sewn after the order comes.
   `ALTER TABLE purchase_lots ADD COLUMN lot_type TEXT DEFAULT 'size'`,
-  `ALTER TABLE purchase_lots ADD COLUMN codes TEXT DEFAULT ''`
+  `ALTER TABLE purchase_lots ADD COLUMN codes TEXT DEFAULT ''`,
+  // Made to order: the jubba is sewn after the order comes, so it never sells out and stock is not counted.
+  `ALTER TABLE products ADD COLUMN made_to_order INTEGER DEFAULT 0`
 ];
+// Stock updates skip made-to-order products (their size stock is not used).
+const NOT_MTO = ' AND product_id NOT IN (SELECT id FROM products WHERE made_to_order = 1)';
+const MTO_STOCK = 99;
 
 const DEFAULT_SHOP = {
   phone: '01700000000', whatsapp: '8801700000000', email: '', bkash: '01700000000',
@@ -658,7 +663,8 @@ async function getStore(env) {
       isNew: !!p.is_new, images: imgs(p.images).map(k => '/img/' + k),
       rating: reviews[p.code] ? { avg: Math.round(reviews[p.code].reduce((s, r) => s + r.rating, 0) / reviews[p.code].length * 10) / 10, count: reviews[p.code].length } : null,
       reviews: (reviews[p.code] || []).slice(0, 30),
-      sizes: sizes.results.filter(s => s.product_id === p.id).map(s => ({ id: s.id, label: s.label, stock: s.stock }))
+      mto: !!p.made_to_order,
+      sizes: sizes.results.filter(s => s.product_id === p.id).map(s => ({ id: s.id, label: s.label, stock: p.made_to_order ? MTO_STOCK : s.stock }))
     };
   });
   return {
@@ -729,22 +735,24 @@ async function createOrder(req, env, ctx) {
   const lineItems = [], short = [];
   if (items.length) {
     const ids = [...new Set(items.map(i => i.sizeId))];
-    const rows = (await D.prepare(`SELECT s.id, s.label, s.stock, p.id AS pid, p.code, p.name_en, p.color_en, p.price, p.cost, p.active
+    const rows = (await D.prepare(`SELECT s.id, s.label, s.stock, p.id AS pid, p.code, p.name_en, p.color_en, p.price, p.cost, p.active, p.made_to_order
       FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE s.id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results;
     const byId = Object.fromEntries(rows.map(r => [r.id, r]));
     for (const it of items) {
       const r = byId[it.sizeId];
       if (!r || !r.active) { short.push({ sizeId: it.sizeId, available: 0 }); continue; }
-      if (r.stock < it.qty) short.push({ sizeId: it.sizeId, available: r.stock, code: r.code, size: r.label });
+      if (!r.made_to_order && r.stock < it.qty) short.push({ sizeId: it.sizeId, available: r.stock, code: r.code, size: r.label });
       lineItems.push({ sizeId: r.id, productId: r.pid, code: r.code, name: r.name_en, color: r.color_en, size: r.label, qty: it.qty, price: r.price, cost: r.cost == null ? null : r.cost });
     }
     if (short.length) { if (fabricUndo.length) await D.batch(fabricUndo); return json({ error: 'stock', message: 'Some items are out of stock.', short }, 409); }
 
     // কমানো হবে শুধু যদি স্টক যথেষ্ট থাকে; কোনোটা ব্যর্থ হলে আগেরগুলো ফেরত দেওয়া হয়
-    const res = await D.batch(lineItems.map(l => D.prepare('UPDATE product_sizes SET stock = stock - ? WHERE id = ? AND stock >= ?').bind(l.qty, l.sizeId, l.qty)));
+    // Made-to-order sizes are not counted in stock.
+    const stockLines = lineItems.filter(l => !(byId[l.sizeId] && byId[l.sizeId].made_to_order));
+    const res = stockLines.length ? await D.batch(stockLines.map(l => D.prepare('UPDATE product_sizes SET stock = stock - ? WHERE id = ? AND stock >= ?').bind(l.qty, l.sizeId, l.qty))) : [];
     const failed = res.some(r => !r.meta.changes);
     if (failed) {
-      const undo = lineItems.filter((l, i) => res[i].meta.changes).map(l => D.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?').bind(l.qty, l.sizeId));
+      const undo = stockLines.filter((l, i) => res[i].meta.changes).map(l => D.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?' + NOT_MTO).bind(l.qty, l.sizeId));
       if (undo.length || fabricUndo.length) await D.batch(undo.concat(fabricUndo));
       return json({ error: 'stock', message: 'Some items just sold out.', short: [] }, 409);
     }
@@ -931,7 +939,7 @@ async function saveProduct(req, env, id, ctx) {
     fabric_en: str(b.fabric_en, 150), fabric_bn: str(b.fabric_bn, 150), gsm: intOrNull(b.gsm),
     color_en: str(b.color_en, 60), color_bn: str(b.color_bn, 60), color_hex: hex,
     price, compare_price: intOrNull(b.compare_price), cost: intOrNull(b.cost), badge_en: str(b.badge_en, 40), badge_bn: str(b.badge_bn, 40),
-    is_new: b.is_new ? 1 : 0, active: b.active ? 1 : 0, sort: int(b.sort), images: JSON.stringify(images)
+    is_new: b.is_new ? 1 : 0, active: b.active ? 1 : 0, made_to_order: b.made_to_order ? 1 : 0, sort: int(b.sort), images: JSON.stringify(images)
   };
   const sizes = (Array.isArray(b.sizes) ? b.sizes : []).map((s, i) => ({ id: int(s.id), label: str(s.label, 30), stock: Math.max(0, int(s.stock)), sort: i })).filter(s => s.label);
   if (!sizes.length) return bad('Add at least one size.');
@@ -1052,11 +1060,11 @@ async function updateOrder(req, env, id, ctx) {
   // বাতিল করলে স্টক ফেরত যায়; আবার চালু করলে স্টক আবার কমে (নিজের মাপের জুব্বার স্টক নেই)
   const fab = JSON.parse(o.items || '[]').filter(l => l.custom && l.details && l.details.fabricId && l.details.perThobe);
   if (b.status === 'cancelled' && o.status !== 'cancelled') {
-    items.forEach(l => ops.push(env.DB.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?').bind(l.qty, l.sizeId)));
+    items.forEach(l => ops.push(env.DB.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?' + NOT_MTO).bind(l.qty, l.sizeId)));
     fab.forEach(l => ops.push(env.DB.prepare('UPDATE fabrics SET stock = stock + ? WHERE id = ? AND stock IS NOT NULL').bind(l.details.perThobe * l.qty, l.details.fabricId)));
   }
   if (o.status === 'cancelled' && b.status !== 'cancelled') {
-    items.forEach(l => ops.push(env.DB.prepare('UPDATE product_sizes SET stock = MAX(0, stock - ?) WHERE id = ?').bind(l.qty, l.sizeId)));
+    items.forEach(l => ops.push(env.DB.prepare('UPDATE product_sizes SET stock = MAX(0, stock - ?) WHERE id = ?' + NOT_MTO).bind(l.qty, l.sizeId)));
     fab.forEach(l => ops.push(env.DB.prepare('UPDATE fabrics SET stock = MAX(0, stock - ?) WHERE id = ? AND stock IS NOT NULL').bind(l.details.perThobe * l.qty, l.details.fabricId)));
   }
   await env.DB.batch(ops);
@@ -1076,7 +1084,7 @@ async function deleteOrder(env, id) {
   // এখনো পাঠানো হয়নি এমন অর্ডার, বা দোকানের বিক্রি ভুল করে দেওয়া হলে, মুছলে স্টক ফেরত যায়
   if (o.status === 'new' || o.status === 'confirmed' || (o.delivery_mode === 'handover' && o.status !== 'cancelled')) {
     const all = JSON.parse(o.items || '[]');
-    all.filter(l => l.sizeId).forEach(l => ops.push(env.DB.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?').bind(l.qty, l.sizeId)));
+    all.filter(l => l.sizeId).forEach(l => ops.push(env.DB.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?' + NOT_MTO).bind(l.qty, l.sizeId)));
     all.filter(l => l.custom && l.details && l.details.fabricId && l.details.perThobe).forEach(l => ops.push(env.DB.prepare('UPDATE fabrics SET stock = stock + ? WHERE id = ? AND stock IS NOT NULL').bind(l.details.perThobe * l.qty, l.details.fabricId)));
   }
   if (o.coupon) ops.push(env.DB.prepare('UPDATE coupons SET used = MAX(0, used - 1) WHERE code = ?').bind(o.coupon));
@@ -1344,7 +1352,7 @@ async function adminStats(env) {
     D.prepare(`SELECT ${BD} AS d, COUNT(*) AS n, COALESCE(SUM(total), 0) AS rev FROM orders WHERE status != 'cancelled' AND ${BD} > date('now', '+6 hours', '-30 days') GROUP BY d ORDER BY d`).all(),
     D.prepare('SELECT status, COUNT(*) AS n FROM orders GROUP BY status').all(),
     D.prepare('SELECT id, order_no, name, total, status, created_at FROM orders ORDER BY id DESC LIMIT 6').all(),
-    D.prepare('SELECT p.id, p.code, p.name_en, p.color_en, s.label, s.stock FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 AND s.stock <= 3 ORDER BY s.stock, p.id LIMIT 12').all(),
+    D.prepare('SELECT p.id, p.code, p.name_en, p.color_en, s.label, s.stock FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 AND COALESCE(p.made_to_order, 0) = 0 AND s.stock <= 3 ORDER BY s.stock, p.id LIMIT 12').all(),
     D.prepare('SELECT COUNT(*) AS n FROM chats WHERE admin_unread > 0').first(),
     D.prepare('SELECT COUNT(DISTINCT phone) AS n FROM orders').first(),
     D.prepare(`SELECT items FROM orders WHERE status != 'cancelled' AND created_at > datetime('now', '-30 days') LIMIT 3000`).all(),
@@ -1462,9 +1470,9 @@ async function saveStockAlert(req, env) {
   const b = await readJson(req) || {};
   const phone = last11(b.phone);
   if (!validPhone(phone)) return bad('Enter a valid mobile number, like 01712345678.');
-  const s = await env.DB.prepare('SELECT s.id, s.label, s.stock, p.code FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE s.id = ? AND p.code = ?').bind(int(b.sizeId), str(b.code, 40)).first();
+  const s = await env.DB.prepare('SELECT s.id, s.label, s.stock, p.code, p.made_to_order FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE s.id = ? AND p.code = ?').bind(int(b.sizeId), str(b.code, 40)).first();
   if (!s) return bad('Size not found.');
-  if (s.stock > 0) return bad('This size is in stock now. You can order it.');
+  if (s.stock > 0 || s.made_to_order) return bad('This size is in stock now. You can order it.');
   await env.DB.prepare("INSERT INTO stock_alerts (product_code, size_id, size_label, phone, lang) VALUES (?,?,?,?,?) ON CONFLICT(size_id, phone) DO UPDATE SET notified_at = ''")
     .bind(s.code, s.id, s.label, phone, b.lang === 'bn' ? 'bn' : 'en').run();
   return json({ ok: true });
@@ -1723,7 +1731,7 @@ async function seoPage(req, env, url) {
       ]);
       ld = { '@context': 'https://schema.org', '@type': 'Product', name: p.name_en, sku: p.code, image: im.map(k => origin + '/img/' + k), description: p.desc_en || p.name_en,
         brand: { '@type': 'Brand', name: 'Al Hadaf' }, color: p.color_en || undefined,
-        offers: { '@type': 'Offer', price: p.price, priceCurrency: 'BDT', url: `${origin}/p/${p.code}`, availability: st.n > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock' } };
+        offers: { '@type': 'Offer', price: p.price, priceCurrency: 'BDT', url: `${origin}/p/${p.code}`, availability: st.n > 0 || p.made_to_order ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock' } };
       if (rv.n) ld.aggregateRating = { '@type': 'AggregateRating', ratingValue: Math.round(rv.a * 10) / 10, reviewCount: rv.n };
     }
   } else if (kind === 'c') {
@@ -2659,7 +2667,7 @@ async function investmentData(env) {
 // Shares for one pool over a list of events {day, net}.
 // 1) attributable: each event is split by funding % among contributions dated on/before it.
 // 2) investor share:
-//    - profit, basis 'pool': profit % of the pool net the investor was in (mot profit er %).
+//    - profit, basis 'pool': profit % of the pool net the investor was in (% of total profit).
 //    - profit, basis 'own' : profit % of the investor's attributable part.
 //    - loss (either basis) : loss % of the investor's attributable (capital-proportional) loss.
 // 3) own capital (Al Hadaf) gets its attributable part plus whatever the investors' terms leave
@@ -3176,8 +3184,8 @@ const bdNow = () => new Date(Date.now() + 6 * 3600e3);
 async function salesMeta(env) {
   const D = env.DB;
   const [prods, sizes, accs] = await Promise.all([
-    D.prepare('SELECT id, code, name_en, color_en, color_hex, price, cost, images FROM products WHERE active = 1 ORDER BY sort, id').all(),
-    D.prepare('SELECT s.id, s.product_id, s.label, s.stock FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 ORDER BY s.sort, s.id').all(),
+    D.prepare('SELECT id, code, name_en, color_en, color_hex, price, cost, images, made_to_order FROM products WHERE active = 1 ORDER BY sort, id').all(),
+    D.prepare(`SELECT s.id, s.product_id, s.label, CASE WHEN p.made_to_order = 1 THEN ${MTO_STOCK} ELSE s.stock END AS stock FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 ORDER BY s.sort, s.id`).all(),
     D.prepare("SELECT id, name, kind FROM acc_accounts WHERE active = 1 AND kind != 'courier' ORDER BY sort, id").all()
   ]);
   const by = {};
@@ -3201,7 +3209,7 @@ async function createSale(req, env, user, ctx) {
   const raw = (Array.isArray(b.items) ? b.items : []).slice(0, 40);
   if (!raw.length) return bad('Add at least one item.');
   const sizeIds = raw.filter(i => i.sizeId).map(i => int(i.sizeId));
-  const rows = sizeIds.length ? (await D.prepare(`SELECT s.id, s.label, s.stock, p.id AS pid, p.code, p.name_en, p.color_en, p.price, p.cost FROM product_sizes s JOIN products p ON p.id = s.product_id
+  const rows = sizeIds.length ? (await D.prepare(`SELECT s.id, s.label, s.stock, p.id AS pid, p.code, p.name_en, p.color_en, p.price, p.cost, p.made_to_order FROM product_sizes s JOIN products p ON p.id = s.product_id
     WHERE s.id IN (${sizeIds.map(() => '?').join(',')})`).bind(...sizeIds).all()).results : [];
   const byId = Object.fromEntries(rows.map(r => [r.id, r]));
   const lines = [];
@@ -3210,7 +3218,7 @@ async function createSale(req, env, user, ctx) {
     if (i.sizeId) {
       const r = byId[int(i.sizeId)];
       if (!r) return bad('A product in the sale was not found.');
-      if (r.stock < qty && !b.allow_negative) return bad(`${r.name_en} ${r.label}: only ${r.stock} in stock.`);
+      if (!r.made_to_order && r.stock < qty && !b.allow_negative) return bad(`${r.name_en} ${r.label}: only ${r.stock} in stock.`);
       lines.push({ sizeId: r.id, productId: r.pid, code: r.code, name: r.name_en, color: r.color_en, size: r.label, qty, price: Math.max(0, int(i.price, r.price)), cost: r.cost == null ? null : r.cost });
     } else {
       const nm = str(i.name, 100);
@@ -3235,11 +3243,11 @@ async function createSale(req, env, user, ctx) {
   const accIds = new Set((await D.prepare('SELECT id FROM acc_accounts').all()).results.map(a => a.id));
   if (pays.some(p => !accIds.has(p.account_id))) return bad('Choose where the money came in.');
   // স্টক কমানো
-  const st = lines.filter(l => l.sizeId);
+  const st = lines.filter(l => l.sizeId && !(byId[l.sizeId] && byId[l.sizeId].made_to_order));
   if (st.length) {
-    const res = await D.batch(st.map(l => D.prepare(`UPDATE product_sizes SET stock = stock - ? WHERE id = ?${b.allow_negative ? '' : ' AND stock >= ?'}`).bind(...(b.allow_negative ? [l.qty, l.sizeId] : [l.qty, l.sizeId, l.qty]))));
+    const res = await D.batch(st.map(l => D.prepare(`UPDATE product_sizes SET stock = stock - ? WHERE id = ?${b.allow_negative ? '' : ' AND stock >= ?'}` + NOT_MTO).bind(...(b.allow_negative ? [l.qty, l.sizeId] : [l.qty, l.sizeId, l.qty]))));
     if (res.some(r => !r.meta.changes)) {
-      const undo = st.filter((l, i) => res[i].meta.changes).map(l => D.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?').bind(l.qty, l.sizeId));
+      const undo = st.filter((l, i) => res[i].meta.changes).map(l => D.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?' + NOT_MTO).bind(l.qty, l.sizeId));
       if (undo.length) await D.batch(undo);
       return bad('Some items just ran out of stock. Check the sizes.');
     }
@@ -3306,7 +3314,7 @@ async function editOrder(req, env, id, user) {
   if (o.status !== 'cancelled') {
     const qtyOf = list => { const m = {}; list.filter(l => l.sizeId).forEach(l => { m[l.sizeId] = (m[l.sizeId] || 0) + l.qty; }); return m; };
     const a = qtyOf(old), c = qtyOf(newItems);
-    new Set([...Object.keys(a), ...Object.keys(c)]).forEach(k => { const diff = (c[k] || 0) - (a[k] || 0); if (diff) ops.push(D.prepare('UPDATE product_sizes SET stock = stock - ? WHERE id = ?').bind(diff, int(k))); });
+    new Set([...Object.keys(a), ...Object.keys(c)]).forEach(k => { const diff = (c[k] || 0) - (a[k] || 0); if (diff) ops.push(D.prepare('UPDATE product_sizes SET stock = stock - ? WHERE id = ?' + NOT_MTO).bind(diff, int(k))); });
   }
   const subtotal = newItems.reduce((t, l) => t + l.price * l.qty, 0);
   const delivery = b.delivery == null ? o.delivery : Math.max(0, int(b.delivery));
@@ -3433,7 +3441,7 @@ async function dashExtras(env) {
   const fin = await getFinance(env);
   const cRows = (await D.prepare(`SELECT area, delivery, delivery_mode, via_courier, courier_cost, status FROM orders WHERE (delivery_mode != 'handover' OR via_courier = 1) AND (status IN ('shipped', 'delivered') OR (status = 'cancelled' AND cancel_type = 'returned')) AND ${BD} BETWEEN ? AND ?`).bind(m0, today).all()).results;
   const courier = cRows.reduce((t, o) => { const c = courierCostOf(o, fin), ch = o.status === 'cancelled' ? 0 : o.delivery; t.cost += c; t.charged += ch; t.shopPaid += Math.max(0, c - ch); if (o.status !== 'cancelled' && !o.delivery) t.free++; return t; }, { cost: 0, charged: 0, shopPaid: 0, free: 0, n: cRows.length });
-  const sv = await D.prepare('SELECT COALESCE(SUM(s.stock * COALESCE(p.cost, 0)), 0) AS v, COALESCE(SUM(s.stock * p.price), 0) AS retail, COALESCE(SUM(s.stock), 0) AS pcs FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 AND s.stock > 0').first();
+  const sv = await D.prepare('SELECT COALESCE(SUM(s.stock * COALESCE(p.cost, 0)), 0) AS v, COALESCE(SUM(s.stock * p.price), 0) AS retail, COALESCE(SUM(s.stock), 0) AS pcs FROM product_sizes s JOIN products p ON p.id = s.product_id AND COALESCE(p.made_to_order, 0) = 0 WHERE p.active = 1 AND s.stock > 0').first();
   const fv = await D.prepare('SELECT COALESCE(SUM(stock * COALESCE(cost_per_gaj, 0)), 0) AS v, COALESCE(SUM(stock), 0) AS gaj FROM fabrics WHERE stock IS NOT NULL').first();
   const chMonth = (await D.prepare(`SELECT COALESCE(channel, 'website') AS ch, COUNT(*) AS n, COALESCE(SUM(total), 0) AS v FROM orders WHERE status != 'cancelled' AND ${BD} BETWEEN ? AND ? GROUP BY ch ORDER BY v DESC`).bind(m0, today).all()).results;
   return {
@@ -3463,7 +3471,7 @@ async function dailySummary(env, manual) {
     D.prepare("SELECT COUNT(*) AS n FROM orders WHERE status = 'confirmed'").first(),
     D.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(total - paid_amount), 0) AS v FROM orders WHERE delivery_mode = 'handover' AND status != 'cancelled' AND total > paid_amount").first(),
     D.prepare("SELECT n.phone, n.follow_note, (SELECT MAX(name) FROM orders WHERE substr(phone, -11) = n.phone) AS name FROM customer_notes n WHERE n.follow_up != '' AND n.follow_up <= ? ORDER BY n.follow_up LIMIT 8").bind(tomorrow).all(),
-    D.prepare('SELECT COUNT(*) AS n FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 AND s.stock <= 2').first(),
+    D.prepare('SELECT COUNT(*) AS n FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 AND COALESCE(p.made_to_order, 0) = 0 AND s.stock <= 2').first(),
     D.prepare('SELECT COUNT(*) AS n FROM chats WHERE admin_unread > 0').first(),
     D.prepare(`SELECT COUNT(*) AS n FROM orders WHERE status = 'cancelled' AND ${BD} = ?`).bind(today).first()
   ]);
@@ -3533,7 +3541,7 @@ async function stockCounts(env) {
   const D = env.DB;
   const [list, goods, fabric] = await Promise.all([
     D.prepare('SELECT * FROM stock_counts ORDER BY day DESC, id DESC LIMIT 60').all(),
-    D.prepare('SELECT COALESCE(SUM(s.stock * p.cost), 0) AS v, SUM(CASE WHEN p.cost IS NULL AND s.stock > 0 THEN 1 ELSE 0 END) AS missing FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 AND s.stock > 0').first(),
+    D.prepare('SELECT COALESCE(SUM(s.stock * p.cost), 0) AS v, SUM(CASE WHEN p.cost IS NULL AND s.stock > 0 THEN 1 ELSE 0 END) AS missing FROM product_sizes s JOIN products p ON p.id = s.product_id AND COALESCE(p.made_to_order, 0) = 0 WHERE p.active = 1 AND s.stock > 0').first(),
     D.prepare('SELECT COALESCE(SUM(stock * cost_per_gaj), 0) AS v, SUM(CASE WHEN cost_per_gaj IS NULL AND stock > 0 THEN 1 ELSE 0 END) AS missing FROM fabrics WHERE stock IS NOT NULL').first()
   ]);
   return json({ list: list.results.map(c => ({ ...c, total: c.fabric + c.goods + c.other })), suggest: { goods: Math.round(goods.v), goodsMissing: goods.missing || 0, fabric: Math.round(fabric.v), fabricMissing: fabric.missing || 0 }, settings: await accSettings(env) });

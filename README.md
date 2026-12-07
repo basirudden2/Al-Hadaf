@@ -22,16 +22,20 @@ Pool net = delivered net revenue (item price − discount/bundle/coupon share + 
 
 Each sale/expense event is attributed only among contributions dated on or before that event, so later money does not share earlier profit. Then the investor's profit % or loss % applies to their attributable part.
 
-**Profit % basis** (per investor): *Mot pool profit* (default for new investors) or *Investor er bhag* (older behaviour, kept for existing rows until edited).
+**Profit % basis** (per investor): *Whole pool profit* (default for new investors) or *Investor's own share* (older behaviour, kept for existing rows until edited).
 
 Example: investor BDT 150,000 + own capital BDT 250,000 = BDT 400,000 pool (investor 37.5%, own 62.5%).
-- Profit BDT 40,000, basis *mot pool profit*, 25% → investor BDT 10,000, Al Hadaf BDT 30,000.
-- Profit BDT 40,000, basis *investor er bhag*, 25% → attributable 15,000 × 25% = BDT 3,750, Al Hadaf the rest.
+- Profit BDT 40,000, basis *whole pool profit*, 25% → investor BDT 10,000, Al Hadaf BDT 30,000.
+- Profit BDT 40,000, basis *investor's own share*, 25% → attributable 15,000 × 25% = BDT 3,750, Al Hadaf the rest.
 - Loss BDT 40,000 (any basis), loss 100% → investor bears BDT 15,000 (100% of his 37.5%), Al Hadaf BDT 25,000. Loss always follows capital (Mudaraba/Musharakah).
 
 **Price-range lots (made-to-order).** Al Hadaf sews jubbas after the order comes, so a pool lot can be a *price range* (Low / Middle / High): range name + list of product codes + number of jubbas + cost per jubba + purchase date. Any size of those codes is allocated FIFO from the lot; there is no stock guard, and lot cost still cannot exceed pool funding. Old-batch codes (goods outside the pool) must not be listed. Codes may be entered before the products exist.
 
 Own capital's share = its funding-% part + whatever the investor terms leave, so all shares add up to pool net.
+
+**Made to order products.** Tick *Made to order (never sold out)* on a product (on by default for new products). Every size stays available on the website, and website orders, shop sales, edits, cancels and deletes never change its size stock. It is left out of low-stock lists and stock worth.
+
+**Menus** show only categories that have products; an empty category page still opens from a direct link.
 
 **Audit › Investments** checks: investor capital vs pools, investor money not in the Cash book, missing/mismatched linked Cash book entries, investment entries with no record behind them, pools with no lot, goods cost above pool money, range codes not in Products or shared by two pools, used-up lots, unsettled profit older than 35 days, overpaid investors, profit % above 100% of pool, and pool orders not yet allocated (one-click Sync allocations). Accounts › Overview shows investor/shareholder capital apart from joma and investor payouts apart from khoroch; the Dashboard has an Investment card.
 

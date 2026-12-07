@@ -213,8 +213,8 @@
     });
   }
   function invTerms(x) {
-    const basis = (x.profit_basis || 'own') === 'pool' ? 'mot pool profit er' : 'nijer bhager';
-    return `Profit ${x.profit_pct}% <span class="muted small">(${basis})</span><br>Loss ${x.loss_pct}% <span class="muted small">(taka'r bhager)</span>`;
+    const basis = (x.profit_basis || 'own') === 'pool' ? 'of whole pool profit' : 'of own share';
+    return `Profit ${x.profit_pct}% <span class="muted small">(${basis})</span><br>Loss ${x.loss_pct}% <span class="muted small">(of own money share)</span>`;
   }
   // "Hisab kivabe hoy": example with the real active pool (first one), 40,000 profit and loss.
   function invExample(d) {
@@ -239,14 +239,14 @@
     const invProfit = inv.map(profitOf), invLoss = inv.map(lossOf);
     const ownProfit = N - invProfit.reduce((t, v) => t + v, 0), ownLoss = N - invLoss.reduce((t, v) => t + v, 0);
     const head = inv.map(x => `<th class="r">${esc(x.name)}</th>`).join('') + '<th class="r">Al Hadaf</th>';
-    const termTxt = inv.map(x => x.basis === 'pool' ? `${esc(x.name)} mot profit er ${x.profit_pct}%` : `${esc(x.name)} nijer bhager ${x.profit_pct}%`).join(', ');
-    const lossTxt = inv.map(x => `${esc(x.name)} ${x.fp}%${x.loss_pct !== 100 ? ` er ${x.loss_pct}%` : ''}`).join(', ') + `, Al Hadaf ${ownFp}%`;
-    return `<p>${title}${inv.map(x => `${esc(x.name)} ${money(x.amount)} (${x.fp}%)`).join(' + ')} + Al Hadaf er nijer ${money(ownAmt)} (${ownFp}%) = pool ${money(total)}.
-        Niche dhora holo pool e ${money(N)} profit ba loss holo.</p>
+    const termTxt = inv.map(x => x.basis === 'pool' ? `${esc(x.name)} ${x.profit_pct}% of whole pool profit` : `${esc(x.name)} ${x.profit_pct}% of own share`).join(', ');
+    const lossTxt = inv.map(x => `${esc(x.name)} ${x.fp}%${x.loss_pct !== 100 ? ` × ${x.loss_pct}%` : ''}`).join(', ') + `, Al Hadaf ${ownFp}%`;
+    return `<p>${title}${inv.map(x => `${esc(x.name)} ${money(x.amount)} (${x.fp}%)`).join(' + ')} + Al Hadaf own ${money(ownAmt)} (${ownFp}%) = pool ${money(total)}.
+        Example below: the pool makes ${money(N)} profit or loss.</p>
       <div class="tbl-scroll"><table class="tbl"><thead><tr><th></th><th class="r">Pool</th>${head}</tr></thead><tbody>
-        <tr><td><b>Profit hole</b><br><span class="muted small">Chukti: ${termTxt}, baki Al Hadaf er</span></td><td class="r">${money(N)}</td>${invProfit.map(v => `<td class="r"><b>${money(v)}</b></td>`).join('')}<td class="r"><b>${money(ownProfit)}</b></td></tr>
-        <tr><td><b>Loss hole</b><br><span class="muted small">Taka'r anupate: ${lossTxt}</span></td><td class="r">−${money(N)}</td>${invLoss.map(v => `<td class="r"><b>−${money(v)}</b></td>`).join('')}<td class="r"><b>−${money(ownLoss)}</b></td></tr>
-        <tr><td><b>Shob taka doobe gele</b><br><span class="muted small">Sorbochcho loss: jar jar nijer taka porjonto</span></td><td class="r">−${money(total)}</td>${inv.map(x => `<td class="r">−${money(Math.round(x.amount * (x.loss_pct ?? 100) / 100))}</td>`).join('')}<td class="r">−${money(total - inv.reduce((t, x) => t + Math.round(x.amount * (x.loss_pct ?? 100) / 100), 0))}</td></tr>
+        <tr><td><b>If profit</b><br><span class="muted small">Agreement: ${termTxt}, the rest to Al Hadaf</span></td><td class="r">${money(N)}</td>${invProfit.map(v => `<td class="r"><b>${money(v)}</b></td>`).join('')}<td class="r"><b>${money(ownProfit)}</b></td></tr>
+        <tr><td><b>If loss</b><br><span class="muted small">By money share: ${lossTxt}</span></td><td class="r">−${money(N)}</td>${invLoss.map(v => `<td class="r"><b>−${money(v)}</b></td>`).join('')}<td class="r"><b>−${money(ownLoss)}</b></td></tr>
+        <tr><td><b>If all money is lost</b><br><span class="muted small">Maximum loss: each up to their own money</span></td><td class="r">−${money(total)}</td>${inv.map(x => `<td class="r">−${money(Math.round(x.amount * (x.loss_pct ?? 100) / 100))}</td>`).join('')}<td class="r">−${money(total - inv.reduce((t, x) => t + Math.round(x.amount * (x.loss_pct ?? 100) / 100), 0))}</td></tr>
       </tbody></table></div>`;
   }
   async function viewInvestments() {
@@ -256,13 +256,13 @@
     const d = await api('investments');
     const write = canWrite('investments');
     $('#main').innerHTML = `<div class="vroot">
-      <div class="page-head"><div><h1>Investments</h1><p class="muted">Investor ar Al Hadaf er taka eksathe ekta pool e. Profit hole chukti onujayi bhag, loss hole jar jotota taka totota loss (Mudaraba/Musharakah).</p></div>
+      <div class="page-head"><div><h1>Investments</h1><p class="muted">Investor and Al Hadaf money together in one pool. Profit is shared by the agreement; loss is shared by each one's money (Mudaraba/Musharakah).</p></div>
       <div class="head-tools noprint">${write ? '<button class="btn" id="invSync">Sync allocations</button><button class="btn" id="invNewInvestor">+ Investor</button><button class="btn primary" id="invNewPool">+ Purchase pool</button>' : ''}</div></div>
-      <section class="card"><h2>Hisab kivabe hoy</h2>
+      <section class="card"><h2>How the calculation works</h2>
         ${invExample(d)}
-        <p class="muted small">Shoriyot er niyom: profit er % chukti onujayi thik kora jai (ashol profit er %, fixed taka na). Loss shudhu taka'r anupate: investor tar taka'r bhager loss nei, Al Hadaf nijer taka'r bhager loss ar sathe kosto/time/mehnot. Pore jog hoa taka ager profit/loss e bhag pai na.</p>
-        <p class="muted small"><b>Pool profit</b> = delivered order er bikri − maal er kena dam (lot) − courier − COD fee − pool er khoroch. Return parcel e shudhu courier khoroch. Lot dile product stock bodlay na; purono lot age bikri hoy (FIFO).</p>
-        <p class="muted small"><b>Accounts/Cash book:</b> investor er taka <b>Investment capital</b> joma hishebe post hoy (account e taka barbe, kintu eta profit/bikri na). Al Hadaf er nijer capital default e post hoy na (taka already account e ache). Payout khoroch hishebe post hoy. Ekhane edit/delete korle Cash book er entry o bodlabe; Accounts e abar hate entry diben na.</p></section>
+        <p class="muted small">Shariah rule: the profit % is set by agreement (a % of real profit, never a fixed amount). Loss follows money only: the investor bears the loss on his share; Al Hadaf bears the loss on its own share plus its effort, time and work. Money added later does not share earlier profit or loss.</p>
+        <p class="muted small"><b>Pool profit</b> = delivered sales − goods cost (lot) − courier − COD fee − direct pool expenses. A returned parcel costs courier only. Lots do not change product stock; the oldest lot sells first (FIFO).</p>
+        <p class="muted small"><b>Accounts/Cash book:</b> investor money posts as <b>Investment capital</b> joma (the account balance goes up, but it is not sales or profit). Al Hadaf's own capital is not posted by default (the money is already in the accounts). Payouts post as khoroch. Editing or deleting here also changes the Cash book entry; do not enter the same money again in Accounts.</p></section>
       <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Investors</h2></div>
         ${d.investments.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Investor</th><th class="r">Capital</th><th class="r">In pools</th><th class="r">Unallocated</th><th>Terms</th><th class="r">Attributable net</th><th class="r">Profit due</th><th class="r">Loss borne</th><th></th></tr></thead><tbody>
         ${d.investments.map(i => `<tr><td><b>${esc(i.investor_name)}</b><br><span class="muted small">${esc(i.phone || '')} · from ${esc(i.start_date)} ${invStatus(i.status)}</span></td>
@@ -300,10 +300,10 @@
       <label class="field"><span>Capital (BDT)</span><input name="capital" type="number" min="1" step="1" required value="${inv ? inv.capital : ''}"></label>
       <label class="field"><span>Start date</span><input name="start_date" type="date" required value="${inv ? inv.start_date : invToday()}"></label>
       <label class="field"><span>Profit share %</span><input name="profit_pct" type="number" min="0" max="100" step="0.01" required value="${inv ? inv.profit_pct : 25}"></label>
-      <label class="field"><span>Profit % kiser upor</span><select name="profit_basis">
-        <option value="pool" ${!inv || inv.profit_basis === 'pool' ? 'selected' : ''}>Mot pool profit er % (40,000 profit e 25% = 10,000)</option>
-        <option value="own" ${inv && (inv.profit_basis || 'own') === 'own' ? 'selected' : ''}>Investor er taka'r bhager % (37.5% er 25% = 3,750)</option></select></label>
-      <label class="field"><span>Loss share % (taka'r bhager)</span><input name="loss_pct" type="number" min="0" max="100" step="0.01" required value="${inv ? inv.loss_pct : 100}"></label>
+      <label class="field"><span>Profit % is of</span><select name="profit_basis">
+        <option value="pool" ${!inv || inv.profit_basis === 'pool' ? 'selected' : ''}>Whole pool profit (25% of 40,000 profit = 10,000)</option>
+        <option value="own" ${inv && (inv.profit_basis || 'own') === 'own' ? 'selected' : ''}>Investor's own share of profit (25% of his 37.5% = 3,750)</option></select></label>
+      <label class="field"><span>Loss share % (of his money share)</span><input name="loss_pct" type="number" min="0" max="100" step="0.01" required value="${inv ? inv.loss_pct : 100}"></label>
       <label class="field"><span>Status</span><select name="status">${['active', 'paused', 'closed'].map(s => `<option ${inv && inv.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label></div>
       <label class="field"><span>Note</span><textarea name="note" rows="2">${esc(inv ? inv.note : '')}</textarea></label>
       <div class="row-btns"><button class="btn primary" type="submit">Save investor</button>${inv ? '<button class="btn ghost" type="button" id="invDelInvestor">Delete</button>' : ''}</div></form>`);
@@ -418,16 +418,16 @@
         <h3>Funding attribution</h3><div class="tbl-scroll"><table class="tbl"><thead><tr><th>Contributor</th><th>Date</th><th class="r">Contribution</th><th class="r">Funding %</th><th class="r">Attributable net</th><th>Terms</th><th class="r">Share</th><th class="r">Settled</th><th class="r">Unsettled</th></tr></thead><tbody>
         ${p.contributions.map(c => `<tr><td><b>${esc(c.contributor_name)}</b><br><span class="muted small">${c.source_type === 'own' ? 'Own capital' : 'Investor'} · ${c.days_in_pool} days in pool</span><br>${invPostStatus(c)}</td><td>${esc(c.contribution_date)}</td>
           <td class="r">${money(c.amount)}</td><td class="r">${c.funding_pct}%</td><td class="r">${invSigned(c.attributable_net)}</td>
-          <td>${c.source_type === 'investor' ? invTerms(c) : 'Al Hadaf: baki profit / nijer bhager loss'}</td>
+          <td>${c.source_type === 'investor' ? invTerms(c) : 'Al Hadaf: rest of profit / loss on own share'}</td>
           <td class="r"><b>${invSigned(c.share_amount)}</b></td><td class="r">${invSigned(c.settled_share)}</td><td class="r">${invSigned(c.unsettled_share)}</td></tr>`).join('')}
         </tbody></table></div></section>
       <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Purchase lots (price range / product code)</h2>${write ? '<button class="btn primary sm noprint" id="invAddLot">+ Lot</button>' : ''}</div>
-        <p class="muted small" style="padding:0 18px">Price range lot: list er je kono code, je kono size er order ei lot theke kate. Purono lot age (FIFO). Lot dile product stock bodlay na.</p>
+        <p class="muted small" style="padding:0 18px">Price range lot: an order for any listed code, any size, is taken from the lot. Oldest lot first (FIFO). Lots do not change product stock.</p>
         ${p.lots.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Lot</th><th>Size</th><th>Purchase</th><th class="r">Qty</th><th class="r">Unit cost</th><th class="r">Total cost</th><th class="r">Delivered</th><th class="r">Pending</th><th class="r">Remaining</th><th></th></tr></thead><tbody>
         ${p.lots.map(l => `<tr><td><b>${esc(l.product_code)}</b>${l.lot_type === 'range' ? `<br><span class="small">${esc(l.codes || '')}</span>` : ''}<br><span class="muted small">${esc(l.supplier || '')} ${esc(l.note || '')}</span></td><td>${esc(l.size_label)}</td><td>${esc(l.purchase_date)}</td>
           <td class="r">${l.qty}</td><td class="r">${money(l.unit_cost)}</td><td class="r">${money(l.total_cost)}</td><td class="r">${l.delivered_qty}</td><td class="r">${l.pending_qty}</td><td class="r"><b>${l.remaining_qty}</b></td>
           <td class="r noprint">${write ? `<button class="btn ghost sm" data-lot-edit="${l.id}">Edit</button> <button class="btn ghost sm" data-lot-del="${l.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
-        : '<p class="empty">Ekhono lot nei. "+ Lot" chepe Low / Middle / High range er lot din.</p>'}</section>
+        : '<p class="empty">No lot yet. Press "+ Lot" and add the Low / Middle / High range lots.</p>'}</section>
       <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Allocated sales</h2></div>
         ${p.allocations.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Order</th><th>Product/size</th><th class="r">Qty</th><th class="r">Net revenue</th><th class="r">Lot cost</th><th class="r">Courier</th><th class="r">COD fee</th><th class="r">Net</th></tr></thead><tbody>
         ${p.allocations.map(a => `<tr><td><b>${esc(a.order_no)}</b><br><span class="muted small">${esc(a.order_day)} · ${esc(a.current_status || a.order_status)}${a.cancel_type ? ' · ' + esc(a.cancel_type) : ''}</span></td>
@@ -487,25 +487,25 @@
     const products = (productList || []).filter(p => p.sizes && p.sizes.length);
     const isRange = lot ? lot.lot_type === 'range' : true;
     const selectedProduct = lot && !isRange ? products.find(p => p.code === lot.product_code) : products[0];
-    const dlg = invDlg(`<div class="adlg-head"><div><h2>${lot ? 'Edit lot' : 'Add purchase lot'}</h2><p class="muted">Lot dile product stock bodlay na. Shudhu bole dey kon maal ei pool er taka diye kena.</p></div><button class="btn ghost sm" data-x>Close</button></div>
+    const dlg = invDlg(`<div class="adlg-head"><div><h2>${lot ? 'Edit lot' : 'Add purchase lot'}</h2><p class="muted">A lot does not change product stock. It records which goods were bought with this pool's money.</p></div><button class="btn ghost sm" data-x>Close</button></div>
       <form id="invLotF">
       <label class="field"><span>Lot type</span><select name="lot_type" id="invLotType">
-        <option value="range" ${isRange ? 'selected' : ''}>Price range (order er por banano, je kono size)</option>
-        <option value="size" ${!isRange ? 'selected' : ''}>Ready maal (ekta product code + size)</option></select></label>
+        <option value="range" ${isRange ? 'selected' : ''}>Price range (made to order, any size)</option>
+        <option value="size" ${!isRange ? 'selected' : ''}>Ready stock (one product code + size)</option></select></label>
       <div id="invLotRange"><div class="g2">
-        <label class="field"><span>Range er nam</span><input name="lot_name" list="invRangeNames" placeholder="Low range / Middle range / High range" value="${esc(lot && isRange ? lot.product_code : '')}">
+        <label class="field"><span>Range name</span><input name="lot_name" list="invRangeNames" placeholder="Low range / Middle range / High range" value="${esc(lot && isRange ? lot.product_code : '')}">
           <datalist id="invRangeNames"><option value="Low range"><option value="Middle range"><option value="High range"></datalist></label>
-        <label class="field"><span>Product code (koma diye alada)</span><input name="codes" id="invLotCodes" placeholder="AH-1101, AH-1102" value="${esc(lot && isRange ? lot.codes || '' : '')}"></label></div>
+        <label class="field"><span>Product codes (separate with commas)</span><input name="codes" id="invLotCodes" placeholder="AH-1101, AH-1102" value="${esc(lot && isRange ? lot.codes || '' : '')}"></label></div>
         <p class="muted small" id="invLotCodeCheck"></p>
-        <p class="muted small">Ei code gular <b>je kono size</b> er order ashle oi lot theke ekta jubba kete jabe (purono lot age). Ager batch er code (pool er baire maal) ekhane diben na. Product ekhono na banale code age likhe rakhte paren, pore product banale mile jabe.</p></div>
+        <p class="muted small">Each order for these codes, in <b>any size</b>, takes one jubba from this lot (oldest lot first). Do not add old-batch codes (goods outside the pool). You can enter a code before the product exists; it matches once the product is made.</p></div>
       <div id="invLotSizeBox"><div class="g2">
         <label class="field"><span>Product code</span><select id="invLotProduct">${products.map(p => `<option value="${p.id}" ${selectedProduct && p.id === selectedProduct.id ? 'selected' : ''}>${esc(p.code)} — ${esc(p.name_en || p.name || '')} ${esc(p.color_en || p.color || '')}</option>`).join('')}</select></label>
         <label class="field"><span>Size (current stock)</span><select name="size_id" id="invLotSize"></select></label></div>
-        <p class="muted small">Ready maal er lot: qty current stock + purchase date er porer order er beshi hote parbe na.</p></div>
+        <p class="muted small">Ready-stock lot: quantity cannot be more than current stock + orders since the purchase date.</p></div>
       <div class="g2">
-      <label class="field"><span id="invQtyLabel">Koyta jubba</span><input name="qty" type="number" min="1" step="1" required value="${lot ? lot.qty : ''}"></label>
-      <label class="field"><span id="invCostLabel">Proti jubba khoroch (BDT)</span><input name="unit_cost" type="number" min="0" step="1" required value="${lot ? lot.unit_cost : ''}"></label>
-      <label class="field"><span>Kenar tarikh</span><input name="purchase_date" type="date" required value="${lot ? lot.purchase_date : invToday()}"></label>
+      <label class="field"><span id="invQtyLabel">Number of jubbas</span><input name="qty" type="number" min="1" step="1" required value="${lot ? lot.qty : ''}"></label>
+      <label class="field"><span id="invCostLabel">Cost per jubba (BDT)</span><input name="unit_cost" type="number" min="0" step="1" required value="${lot ? lot.unit_cost : ''}"></label>
+      <label class="field"><span>Purchase date</span><input name="purchase_date" type="date" required value="${lot ? lot.purchase_date : invToday()}"></label>
       <label class="field"><span>Supplier</span><input name="supplier" value="${esc(lot ? lot.supplier : '')}"></label></div>
       <label class="field"><span>Note</span><input name="note" value="${esc(lot ? lot.note : '')}"></label>
       <p class="muted small" id="invLotTotal"></p>
@@ -524,9 +524,9 @@
     const drawCheck = () => {
       const codes = [...new Set(f.codes.value.split(/[\s,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean))];
       const missing = codes.filter(c => !known.has(c));
-      $('#invLotCodeCheck').innerHTML = codes.length ? `${codes.length} ta code${missing.length ? ` · <b>ekhono product nei:</b> ${esc(missing.join(', '))}` : ' · shob product ache'}` : '';
+      $('#invLotCodeCheck').innerHTML = codes.length ? `${codes.length} code${codes.length > 1 ? 's' : ''}${missing.length ? ` · <b>no product yet:</b> ${esc(missing.join(', '))}` : ' · all products exist'}` : '';
       const total = (Number(f.qty.value) || 0) * (Number(f.unit_cost.value) || 0);
-      $('#invLotTotal').innerHTML = total ? `Mot khoroch: <b>${money(total)}</b>` : '';
+      $('#invLotTotal').innerHTML = total ? `Total cost: <b>${money(total)}</b>` : '';
     };
     $('#invLotType').onchange = drawType; $('#invLotProduct').onchange = drawSizes;
     f.codes.oninput = drawCheck; f.qty.oninput = drawCheck; f.unit_cost.oninput = drawCheck;
@@ -573,7 +573,7 @@
     const i = d.investment, s = i.summary, write = canWrite('investments');
     $('#main').innerHTML = `<div class="vroot">
       <div class="page-head"><div><p><a href="#investments">← Investments</a></p><h1>${esc(i.investor_name)}</h1>
-      <p class="muted">${esc(i.phone || '')} · from ${esc(i.start_date)} · profit ${i.profit_pct}% ${(i.profit_basis || 'own') === 'pool' ? 'mot pool profit er' : 'nijer bhager'} · loss ${i.loss_pct}% taka'r bhager ${invStatus(i.status)}</p></div>
+      <p class="muted">${esc(i.phone || '')} · from ${esc(i.start_date)} · profit ${i.profit_pct}% ${(i.profit_basis || 'own') === 'pool' ? 'of whole pool profit' : 'of own share'} · loss ${i.loss_pct}% of own money share ${invStatus(i.status)}</p></div>
       <div class="head-tools noprint">${write ? '<button class="btn" id="invEditInvestor">Edit investor</button><button class="btn" id="invAddPayout">+ Payout</button>' : ''}<button class="btn primary" onclick="window.print()">Print statement</button></div></div>
       <div class="kpis">
         <div class="kpi"><span>Capital</span><strong>${money(s.capital)}</strong><small>In pools ${money(s.contributedToPools)} · unallocated ${money(s.unallocatedCapital)}</small></div>
@@ -718,7 +718,7 @@
         <section class="card"><h2>Compared with last month</h2><p class="muted small">1st to today, against the same days last month</p>
           <div class="mom"><div><span>Sales</span><b>${money(d.mom.revenue)}</b>${d.mom.revenuePct == null ? '' : `<em class="${d.mom.revenuePct >= 0 ? 'up' : 'down'}">${d.mom.revenuePct >= 0 ? '▲' : '▼'} ${Math.abs(d.mom.revenuePct)}%</em>`}</div>
           <div><span>Orders</span><b>${d.mom.orders}</b>${d.mom.ordersPct == null ? '' : `<em class="${d.mom.ordersPct >= 0 ? 'up' : 'down'}">${d.mom.ordersPct >= 0 ? '▲' : '▼'} ${Math.abs(d.mom.ordersPct)}%</em>`}</div></div></section>
-        <section class="card"><div class="card-head"><h2>Due from customers</h2><a class="link" href="#orders" id="dueLink">See all</a></div><p class="goal-num"><b class="${d.dueTotal.v ? 'down' : ''}">${money(d.dueTotal.v)}</b></p><p class="muted small">${d.dueTotal.n} sale${d.dueTotal.n === 1 ? '' : 's'} not fully paid (hate-hate bikri)</p>${d.codPending && d.codPending.n ? `<p class="muted small">Courier e COD baki: <b>${money(d.codPending.v)}</b> (${d.codPending.n} order, delivery hole ashbe)</p>` : ''}</section>
+        <section class="card"><div class="card-head"><h2>Due from customers</h2><a class="link" href="#orders" id="dueLink">See all</a></div><p class="goal-num"><b class="${d.dueTotal.v ? 'down' : ''}">${money(d.dueTotal.v)}</b></p><p class="muted small">${d.dueTotal.n} sale${d.dueTotal.n === 1 ? '' : 's'} not fully paid (hand sales)</p>${d.codPending && d.codPending.n ? `<p class="muted small">COD with courier: <b>${money(d.codPending.v)}</b> (${d.codPending.n} order${d.codPending.n > 1 ? 's' : ''}, comes after delivery)</p>` : ''}</section>
       </div>
       <div class="dash-top glance">
         <a class="card kpi-link" href="#courier"><h2>Courier this month</h2><p class="goal-num"><b>${money(d.courierMonth.cost)}</b></p><p class="muted small">${d.courierMonth.n} parcels · customers paid ${money(d.courierMonth.charged)} · <b class="${d.courierMonth.shopPaid ? 'down' : ''}">shop paid ${money(d.courierMonth.shopPaid)}</b>${d.courierMonth.free ? ` · ${d.courierMonth.free} free delivery` : ''}</p></a>
@@ -760,10 +760,10 @@
       const net = sum('realizedNet');
       el.innerHTML = `<a class="card kpi-link" href="#investments" style="display:block;margin-bottom:16px"><div class="card-head"><h2>Investment</h2><span class="link">Open</span></div>
         <div class="kpis" style="margin:0">
-          <div class="kpi"><span>Pool e mot taka</span><strong>${money(sum('totalFunding'))}</strong><small>investor ${money(investorMoney)} · ${open.length} pool</small></div>
-          <div class="kpi"><span>Maal e khoroch</span><strong>${money(sum('spentOnGoods'))}</strong><small>baki ${money(sum('unspent'))}${noLot ? ` · <em class="down">${noLot} pool e lot nei</em>` : ''}</small></div>
-          <div class="kpi"><span>Pool profit</span><strong class="${net < 0 ? 'neg' : ''}">${invSigned(net)}</strong><small>delivered order theke · settle baki ${invSigned(sum('unsettledNet'))}</small></div>
-          <div class="kpi"><span>Investor ke dite hobe</span><strong>${money(due)}</strong><small>${v.investments.filter(i => i.status === 'active').length} active investor</small></div>
+          <div class="kpi"><span>Money in pools</span><strong>${money(sum('totalFunding'))}</strong><small>investor ${money(investorMoney)} · ${open.length} pool</small></div>
+          <div class="kpi"><span>Spent on goods</span><strong>${money(sum('spentOnGoods'))}</strong><small>unspent ${money(sum('unspent'))}${noLot ? ` · <em class="down">${noLot} pool${noLot > 1 ? 's' : ''} without a lot</em>` : ''}</small></div>
+          <div class="kpi"><span>Pool profit</span><strong class="${net < 0 ? 'neg' : ''}">${invSigned(net)}</strong><small>from delivered orders · unsettled ${invSigned(sum('unsettledNet'))}</small></div>
+          <div class="kpi"><span>Profit due to investors</span><strong>${money(due)}</strong><small>${v.investments.filter(i => i.status === 'active').length} active investor</small></div>
         </div></a>`;
     }).catch(() => {});
     if ($('#ckDash')) api('checkup').then(c => {
@@ -928,7 +928,7 @@
         <div class="o-main"><strong>${esc(o.order_no)}${hasCustom ? ' <b class="tag">Custom</b>' : ''} <b class="chtag ch-${esc(o.channel || 'website')}">${CH[o.channel || 'website'] || o.channel}</b></strong><span class="muted">${fmtWhen(o.created_at)}${o.sold_by && o.channel !== 'website' ? ' · ' + esc(o.sold_by) : ''}</span></div>
         <div class="o-cust">${esc(o.name)}<span class="muted">${esc(phone)} ${histChip(o.history)}</span></div>
         <div class="o-total">${money(o.total)}<span class="muted">${o.payment === 'bkash_online' ? (o.paid ? '<b class="paid">bKash paid</b>' : 'bKash, not paid yet') : o.payment === 'bkash' ? 'bKash/Nagad' : 'COD'}</span></div>
-        <span class="badge st-${o.status}">${o.status === 'cancelled' && o.cancel_type === 'returned' ? 'Returned' : stLabel(o.status)}</span>${dueOf(o) ? `<span class="duetag">Due ${money(dueOf(o))}</span>` : codOf(o) ? `<span class="duetag" title="Courier delivery-r somoy customer theke tulbe">COD baki ${money(codOf(o))}</span>` : ''}
+        <span class="badge st-${o.status}">${o.status === 'cancelled' && o.cancel_type === 'returned' ? 'Returned' : stLabel(o.status)}</span>${dueOf(o) ? `<span class="duetag">Due ${money(dueOf(o))}</span>` : codOf(o) ? `<span class="duetag" title="The courier collects this from the customer on delivery">COD to collect ${money(codOf(o))}</span>` : ''}
       </summary>
       <div class="o-body">
         <div class="o-cols">
@@ -1400,7 +1400,7 @@
           <div class="pthumb" style="--c:${esc(p.color_hex)}">${p.images[0] ? `<img src="/img/${esc(p.images[0])}" alt="" loading="lazy">` : ''}</div>
           <div class="pinfo"><strong>${esc(p.name_en)}</strong><span class="muted">${esc(p.code)} · ${esc(p.color_en || '')} · ${esc(catName(p.category_id))}</span></div>
           <div class="pprice">${money(p.price)}</div>
-          <div class="pstock ${stock === 0 ? 'zero' : stock <= 5 ? 'low' : ''}">${stock} in stock${out ? `<span class="muted">${out} size${out > 1 ? 's' : ''} sold out</span>` : ''}${waiting(p.code) ? `<span class="waiting">${waiting(p.code)} waiting for restock</span>` : ''}</div>
+          ${p.made_to_order ? '<div class="pstock">Made to order<span class="muted">never sold out</span></div>' : `<div class="pstock ${stock === 0 ? 'zero' : stock <= 5 ? 'low' : ''}">${stock} in stock${out ? `<span class="muted">${out} size${out > 1 ? 's' : ''} sold out</span>` : ''}${waiting(p.code) ? `<span class="waiting">${waiting(p.code)} waiting for restock</span>` : ''}</div>`}
           <div>${p.active ? '<span class="badge st-delivered">Live</span>' : '<span class="badge">Hidden</span>'}</div>
         </a>`;
       }).join('')}</div>` : '<p class="empty">No products yet. Add your first product.</p>'}`;
@@ -1413,7 +1413,7 @@
     const p = isNew ? {
       code: nextCode(), category_id: (categories[0] || {}).id, group_key: '', name_en: '', name_bn: '', desc_en: '', desc_bn: '',
       features_en: '', features_bn: '', fabric_en: '', fabric_bn: '', gsm: '', color_en: '', color_bn: '', color_hex: '#F2F0EA',
-      price: '', compare_price: '', badge_en: '', badge_bn: '', is_new: 1, active: 1, sort: 0, images: [],
+      price: '', compare_price: '', badge_en: '', badge_bn: '', is_new: 1, active: 1, made_to_order: 1, sort: 0, images: [],
       sizes: THOBE_SIZES.map(l => ({ id: 0, label: l, stock: 0 }))
     } : products.find(x => String(x.id) === arg);
     if (!p) { $('#main').innerHTML = '<p class="empty">Product not found.</p>'; return; }
@@ -1454,6 +1454,7 @@
             <div class="checks">
               <label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> Show on website</label>
               <label class="check"><input type="checkbox" name="is_new" ${p.is_new ? 'checked' : ''}> New arrival</label>
+              <label class="check" title="Sewn after the order comes: every size can always be ordered and stock is not counted"><input type="checkbox" name="made_to_order" ${p.made_to_order ? 'checked' : ''}> Made to order (never sold out)</label>
             </div>
           </div>
           <div class="g2">
@@ -1475,6 +1476,7 @@
 
         <section class="card">
           <h2>Sizes and stock</h2>
+          <p class="muted small">For a made-to-order product, keep the sizes. Stock is not used: every size stays available and orders do not reduce it.</p>
           <div class="sizes-ed" id="sizesEd"></div>
           <div class="row-btns">
             <button type="button" class="btn ghost sm" id="addSize">Add size</button>
@@ -1566,7 +1568,7 @@
     form.addEventListener('submit', async e => {
       e.preventDefault();
       const fd = Object.fromEntries(new FormData(form));
-      const body = { ...fd, active: form.active.checked, is_new: form.is_new.checked, images, sizes };
+      const body = { ...fd, active: form.active.checked, is_new: form.is_new.checked, made_to_order: form.made_to_order.checked, images, sizes };
       if (!body.name_en.trim()) return toast('Enter the English name.', true);
       if (body.price === '') return toast('Enter the price.', true);
       if (!sizes.filter(s => s.label.trim()).length) return toast('Add at least one size.', true);
@@ -2213,17 +2215,17 @@
       <div class="kpis kpis-5">
         <div class="kpi kpi-net"><span>Money in hand now</span><strong>${tk(d.cashNow)}</strong><small>Cash + bKash + Nagad + Bank</small></div>
         <div class="kpi"><span>Courier owes you</span><strong>${tk(d.courierDue)}</strong><small>COD collected, not yet paid to you</small></div>
-        <div class="kpi"><span>Joma (${from.slice(5)} to ${to.slice(5)})</span><strong class="up">${tk(d.periodIn - (d.periodInvestIn || 0) - (d.periodShareIn || 0))}</strong><small>bikri o onyanno${(d.periodInvestIn || d.periodShareIn) ? ` · <b>capital alada:</b>${d.periodInvestIn ? ` investor ${tk(d.periodInvestIn)}` : ''}${d.periodShareIn ? ` shareholder ${tk(d.periodShareIn)}` : ''} · mot ${tk(d.periodIn)}` : ` · ${d.entries} entries`}</small></div>
-        <div class="kpi"><span>Khoroch</span><strong class="down">${tk(d.periodOut - (d.periodInvestPayout || 0))}</strong><small>stock bought ${tk(d.stockBought)}${d.periodInvestPayout ? ` · investor payout alada ${tk(d.periodInvestPayout)}` : ''}</small></div>
+        <div class="kpi"><span>Joma (${from.slice(5)} to ${to.slice(5)})</span><strong class="up">${tk(d.periodIn - (d.periodInvestIn || 0) - (d.periodShareIn || 0))}</strong><small>sales and other${(d.periodInvestIn || d.periodShareIn) ? ` · <b>capital not included:</b>${d.periodInvestIn ? ` investor ${tk(d.periodInvestIn)}` : ''}${d.periodShareIn ? ` shareholder ${tk(d.periodShareIn)}` : ''} · total ${tk(d.periodIn)}` : ` · ${d.entries} entries`}</small></div>
+        <div class="kpi"><span>Khoroch</span><strong class="down">${tk(d.periodOut - (d.periodInvestPayout || 0))}</strong><small>stock bought ${tk(d.stockBought)}${d.periodInvestPayout ? ` · investor payout not included ${tk(d.periodInvestPayout)}` : ''}</small></div>
         <a class="kpi kpi-link" href="#reports"><span>Net profit</span><strong class="${d.profit.net < 0 ? 'neg' : ''}">${tk(d.profit.net)}</strong><small>${d.profit.old ? `old rule up to ${shortDay(d.profit.old.to)}` : `${d.profit.margin}% margin`}${d.profit.missing ? ` · <em class="down">${d.profit.missing} without cost</em>` : ''}</small></a>
       </div>
-      ${d.totalOut ? `<section class="card"><div class="card-head"><h2>Mot khoroch, shuru theke${d.totalOut.since ? ` (${esc(d.totalOut.since)} theke)` : ''}</h2><a class="link" href="#accounts/book">Cash book</a></div>
-        <p class="goal-num"><b class="down">${tk(d.totalOut.all)}</b> <span class="muted small">${d.totalOut.n} entries · transfer dhora hoy nai</span></p>
+      ${d.totalOut ? `<section class="card"><div class="card-head"><h2>Total khoroch since the start${d.totalOut.since ? ` (from ${esc(d.totalOut.since)})` : ''}</h2><a class="link" href="#accounts/book">Cash book</a></div>
+        <p class="goal-num"><b class="down">${tk(d.totalOut.all)}</b> <span class="muted small">${d.totalOut.n} entries · transfers not counted</span></p>
         <div class="kpis" style="margin:0">
-          <div class="kpi"><span>Jubbar maal</span><strong>${tk(d.totalOut.goods)}</strong><small>kapor, suta, button, accessories</small></div>
-          <div class="kpi"><span>Machine o jontro</span><strong>${tk(d.totalOut.machine)}</strong><small>thake, bar bar kaje lage</small></div>
-          <div class="kpi"><span>Chalanor khoroch</span><strong>${tk(d.totalOut.running)}</strong><small>bhara, packaging, courier, onnanno</small></div>
-          <div class="kpi"><span>Profit / payout dewa</span><strong>${tk(d.totalOut.investorPayout + d.totalOut.partnerPayout + d.totalOut.loan)}</strong><small>investor ${tk(d.totalOut.investorPayout)} · shareholder ${tk(d.totalOut.partnerPayout)}${d.totalOut.loan ? ` · loan ${tk(d.totalOut.loan)}` : ''}</small></div>
+          <div class="kpi"><span>Jubba materials</span><strong>${tk(d.totalOut.goods)}</strong><small>fabric, thread, buttons, accessories</small></div>
+          <div class="kpi"><span>Machines and tools</span><strong>${tk(d.totalOut.machine)}</strong><small>kept and used again and again</small></div>
+          <div class="kpi"><span>Running costs</span><strong>${tk(d.totalOut.running)}</strong><small>rent, packaging, courier, other</small></div>
+          <div class="kpi"><span>Profit / payouts paid</span><strong>${tk(d.totalOut.investorPayout + d.totalOut.partnerPayout + d.totalOut.loan)}</strong><small>investor ${tk(d.totalOut.investorPayout)} · shareholder ${tk(d.totalOut.partnerPayout)}${d.totalOut.loan ? ` · loan ${tk(d.totalOut.loan)}` : ''}</small></div>
         </div></section>` : ''}
       <div class="acc-cards">${d.accounts.filter(a => a.active).map(a => `<a class="acard ak-${a.kind}" href="#accounts/book" data-acc="${a.id}"><span>${esc(a.name)}</span><strong class="${a.balance < 0 ? 'neg' : ''}">${tk(a.balance)}</strong></a>`).join('')}</div>
       <div class="dash-grid"><div class="dash-col">

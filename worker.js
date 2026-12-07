@@ -167,6 +167,9 @@ const MIGRATIONS = [
   `ALTER TABLE orders ADD COLUMN consignment TEXT DEFAULT ''`,
   `ALTER TABLE orders ADD COLUMN tracking_code TEXT DEFAULT ''`,
   `ALTER TABLE orders ADD COLUMN courier_status TEXT DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN courier_status_checked_at TEXT DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN courier_cod_status TEXT DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN courier_last_update TEXT DEFAULT ''`,
   `ALTER TABLE orders ADD COLUMN bundle_off INTEGER DEFAULT 0`,
   `ALTER TABLE orders ADD COLUMN paid INTEGER DEFAULT 0`,
   `ALTER TABLE orders ADD COLUMN pay_id TEXT DEFAULT ''`,
@@ -207,66 +210,8 @@ const MIGRATIONS = [
   `ALTER TABLE investment_payouts ADD COLUMN post_to_account INTEGER DEFAULT 0`,
   `ALTER TABLE investment_payouts ADD COLUMN acc_entry_id INTEGER`,
   `ALTER TABLE pool_expenses ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP`,
-  `ALTER TABLE investment_payouts ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP`,
-  // Investor profit basis: 'pool' = profit % of the whole pool profit (agreement: "25% of total profit"),
-  // 'own' = profit % of the investor's own funding-% part (older behaviour, kept for existing rows).
-  // Loss is always shared by capital (funding %), then loss % applies (Mudaraba/Musharakah rule).
-  `ALTER TABLE investments ADD COLUMN profit_basis TEXT DEFAULT 'own'`,
-  // Range lots (made-to-order): one lot covers a price range (Low/Middle/High) and a list of
-  // product codes, any size. No stock guard, because jubbas are sewn after the order comes.
-  `ALTER TABLE purchase_lots ADD COLUMN lot_type TEXT DEFAULT 'size'`,
-  `ALTER TABLE purchase_lots ADD COLUMN codes TEXT DEFAULT ''`,
-  // Made to order: the jubba is sewn after the order comes, so it never sells out and stock is not counted.
-  `ALTER TABLE products ADD COLUMN made_to_order INTEGER DEFAULT 0`,
-  // Facebook Page posts made from admin (one row per post).
-  `CREATE TABLE IF NOT EXISTS fb_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, product_code TEXT NOT NULL, post_id TEXT DEFAULT '', mode TEXT DEFAULT '',
-    message TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
-  // Order numbers in sequence (AH-0001, AH-0002 …) so the number shows how many orders there are.
-  `CREATE TABLE IF NOT EXISTS counters (k TEXT PRIMARY KEY, v INTEGER NOT NULL DEFAULT 0)`,
-  `ALTER TABLE orders ADD COLUMN old_order_no TEXT DEFAULT ''`
+  `ALTER TABLE investment_payouts ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP`
 ];
-const ORDER_PREFIX = 'AHO-'; // order numbers: AHO-0001 … (product codes are AH-1001 …)
-const fmtOrderNo = n => ORDER_PREFIX + String(n).padStart(4, '0');
-// Next order number. Starts after the highest AH-#### already used; skips any number already taken.
-async function nextOrderNo(env) {
-  const D = env.DB;
-  for (let i = 0; i < 5; i++) {
-    const r = await D.prepare(`INSERT INTO counters (k, v) VALUES ('order', MAX((SELECT COALESCE(MAX(CAST(substr(order_no, 5) AS INTEGER)), 0) FROM orders WHERE order_no GLOB 'AHO-[0-9][0-9][0-9][0-9]*'),
-        (SELECT COUNT(*) FROM orders WHERE order_no NOT GLOB 'AHO-[0-9][0-9][0-9][0-9]*')) + 1)
-      ON CONFLICT(k) DO UPDATE SET v = v + 1 RETURNING v`).first();
-    const no = fmtOrderNo(r.v);
-    if (!(await D.prepare('SELECT 1 AS x FROM orders WHERE order_no = ?').bind(no).first())) return no;
-  }
-  throw new Error('Could not make a new order number.');
-}
-// One-time: give old orders (AH + date + random) numbers in sequence by order date. Keeps the old number for search and tracking.
-async function renumberOrders(req, env, user) {
-  if (!['super', 'admin'].includes(user.role)) return bad('Only an admin can renumber orders.', 403);
-  const D = env.DB, b = await readJson(req) || {};
-  const all = (await D.prepare('SELECT id, order_no, created_at FROM orders ORDER BY created_at, id').all()).results;
-  const isNew = no => /^AHO-\d{4,}$/.test(no);
-  const old = all.filter(o => !isNew(o.order_no));
-  if (!old.length) return json({ ok: true, changed: 0, map: [] });
-  const firstNew = Math.min(...all.filter(o => isNew(o.order_no)).map(o => int(o.order_no.slice(4))), Infinity);
-  if (old.length >= firstNew) return bad('New numbers already start at ' + fmtOrderNo(firstNew) + '; the old orders do not fit before it.');
-  const map = old.map((o, i) => ({ id: o.id, from: o.order_no, to: fmtOrderNo(i + 1) }));
-  if (b.dry) return json({ ok: true, dry: true, map });
-  const ops = [];
-  for (const m of map) {
-    ops.push(D.prepare("UPDATE orders SET old_order_no = CASE WHEN COALESCE(old_order_no, '') != '' THEN old_order_no ELSE order_no END, order_no = ? WHERE id = ?").bind(m.to, m.id));
-    ops.push(D.prepare('UPDATE acc_entries SET order_no = ? WHERE order_no = ?').bind(m.to, m.from));
-    ops.push(D.prepare('UPDATE acc_entries SET ref = ? WHERE ref = ?').bind(m.to, m.from));
-    ops.push(D.prepare("UPDATE acc_entries SET note = REPLACE(note, ?, ?) WHERE note LIKE '%' || ? || '%'").bind(m.from, m.to, m.from));
-    ops.push(D.prepare('UPDATE lot_allocations SET order_no = ? WHERE order_id = ?').bind(m.to, m.id));
-  }
-  ops.push(D.prepare("INSERT INTO counters (k, v) VALUES ('order', ?) ON CONFLICT(k) DO UPDATE SET v = MAX(v, excluded.v)").bind(map.length));
-  await D.batch(ops);
-  await audit(env, user, 'EDIT', 'orders', 'renumber', 'Renumbered orders: ' + map.map(m => `${m.from}→${m.to}`).join(', '));
-  return json({ ok: true, changed: map.length, map });
-}
-// Stock updates skip made-to-order products (their size stock is not used).
-const NOT_MTO = ' AND product_id NOT IN (SELECT id FROM products WHERE made_to_order = 1)';
-const MTO_STOCK = 99;
 
 const DEFAULT_SHOP = {
   phone: '01700000000', whatsapp: '8801700000000', email: '', bkash: '01700000000',
@@ -409,7 +354,7 @@ const ROLES = {
 };
 const AREAS = {
   sales: ['orders', 'courier', 'chats', 'abandoned', 'customers', 'customer', 'fraud', 'stock-alerts', 'sales', 'due'],
-  catalog: ['products', 'categories', 'custom', 'fabrics', 'gallery', 'gallery-opts', 'upload', 'banners', 'reviews', 'coupons', 'sms', 'settings', 'facebook'],
+  catalog: ['products', 'categories', 'custom', 'fabrics', 'gallery', 'gallery-opts', 'upload', 'banners', 'reviews', 'coupons', 'sms', 'settings'],
   money: ['stats', 'report', 'finance', 'expenses', 'acc', 'investments', 'goals', 'summary', 'courier-report', 'courier-cost', 'backup', 'checkup'],
   people: ['users', 'audit']
 };
@@ -624,10 +569,6 @@ async function adminApi(req, env, path, m, url, ctx, user) {
     if (m === 'PUT' && id) return saveCategory(req, env, id);
     if (m === 'DELETE' && id) return deleteCategory(env, id);
   }
-  if (res === 'facebook') {
-    if (m === 'GET') return fbStatus(env);
-    if (m === 'POST' && path.split('/')[1] === 'post') return fbPost(req, env, url, user);
-  }
   if (res === 'products') {
     if (m === 'GET') return json(await adminProducts(env));
     if (m === 'POST') return saveProduct(req, env, 0, ctx);
@@ -668,7 +609,6 @@ async function adminApi(req, env, path, m, url, ctx, user) {
   }
   if (res === 'orders') {
     if (m === 'GET') return adminOrders(env, url);
-    if (m === 'POST' && path.split('/')[1] === 'renumber') return renumberOrders(req, env, user);
     if (m === 'PUT' && id && path.split('/')[2] === 'edit') return editOrder(req, env, id, user);
     if (m === 'PUT' && id) return updateOrder(req, env, id, ctx);
     if (m === 'DELETE' && id) return deleteOrder(env, id);
@@ -713,8 +653,7 @@ async function getStore(env) {
       isNew: !!p.is_new, images: imgs(p.images).map(k => '/img/' + k),
       rating: reviews[p.code] ? { avg: Math.round(reviews[p.code].reduce((s, r) => s + r.rating, 0) / reviews[p.code].length * 10) / 10, count: reviews[p.code].length } : null,
       reviews: (reviews[p.code] || []).slice(0, 30),
-      mto: !!p.made_to_order,
-      sizes: sizes.results.filter(s => s.product_id === p.id).map(s => ({ id: s.id, label: s.label, stock: p.made_to_order ? MTO_STOCK : s.stock }))
+      sizes: sizes.results.filter(s => s.product_id === p.id).map(s => ({ id: s.id, label: s.label, stock: s.stock }))
     };
   });
   return {
@@ -785,24 +724,22 @@ async function createOrder(req, env, ctx) {
   const lineItems = [], short = [];
   if (items.length) {
     const ids = [...new Set(items.map(i => i.sizeId))];
-    const rows = (await D.prepare(`SELECT s.id, s.label, s.stock, p.id AS pid, p.code, p.name_en, p.color_en, p.price, p.cost, p.active, p.made_to_order
+    const rows = (await D.prepare(`SELECT s.id, s.label, s.stock, p.id AS pid, p.code, p.name_en, p.color_en, p.price, p.cost, p.active
       FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE s.id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results;
     const byId = Object.fromEntries(rows.map(r => [r.id, r]));
     for (const it of items) {
       const r = byId[it.sizeId];
       if (!r || !r.active) { short.push({ sizeId: it.sizeId, available: 0 }); continue; }
-      if (!r.made_to_order && r.stock < it.qty) short.push({ sizeId: it.sizeId, available: r.stock, code: r.code, size: r.label });
+      if (r.stock < it.qty) short.push({ sizeId: it.sizeId, available: r.stock, code: r.code, size: r.label });
       lineItems.push({ sizeId: r.id, productId: r.pid, code: r.code, name: r.name_en, color: r.color_en, size: r.label, qty: it.qty, price: r.price, cost: r.cost == null ? null : r.cost });
     }
     if (short.length) { if (fabricUndo.length) await D.batch(fabricUndo); return json({ error: 'stock', message: 'Some items are out of stock.', short }, 409); }
 
     // কমানো হবে শুধু যদি স্টক যথেষ্ট থাকে; কোনোটা ব্যর্থ হলে আগেরগুলো ফেরত দেওয়া হয়
-    // Made-to-order sizes are not counted in stock.
-    const stockLines = lineItems.filter(l => !(byId[l.sizeId] && byId[l.sizeId].made_to_order));
-    const res = stockLines.length ? await D.batch(stockLines.map(l => D.prepare('UPDATE product_sizes SET stock = stock - ? WHERE id = ? AND stock >= ?').bind(l.qty, l.sizeId, l.qty))) : [];
+    const res = await D.batch(lineItems.map(l => D.prepare('UPDATE product_sizes SET stock = stock - ? WHERE id = ? AND stock >= ?').bind(l.qty, l.sizeId, l.qty)));
     const failed = res.some(r => !r.meta.changes);
     if (failed) {
-      const undo = stockLines.filter((l, i) => res[i].meta.changes).map(l => D.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?' + NOT_MTO).bind(l.qty, l.sizeId));
+      const undo = lineItems.filter((l, i) => res[i].meta.changes).map(l => D.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?').bind(l.qty, l.sizeId));
       if (undo.length || fabricUndo.length) await D.batch(undo.concat(fabricUndo));
       return json({ error: 'stock', message: 'Some items just sold out.', short: [] }, 409);
     }
@@ -825,7 +762,8 @@ async function createOrder(req, env, ctx) {
     if (c.row.kind === 'free_ship') { discount = delivery; } else discount = c.discount;
   }
   const total = Math.max(0, subtotal + delivery - discount - bundleOff);
-  const orderNo = await nextOrderNo(env);
+  const now = new Date(Date.now() + 6 * 3600e3); // Bangladesh time for the number
+  const orderNo = 'AH' + now.toISOString().slice(2, 10).replace(/-/g, '') + String(Math.floor(Math.random() * 9000) + 1000);
   const createdOrder = await D.prepare(`INSERT INTO orders (order_no, name, phone, address, area, payment, trx, note, items, subtotal, delivery, total, lang, discount, coupon, bundle_off)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(orderNo, name, phone, address, area, payment, trx, note, JSON.stringify(lineItems), subtotal, delivery, total, lang, discount, couponCode, bundleOff).run();
   await syncInvestmentOrderSafe(env, createdOrder.meta.last_row_id);
@@ -873,9 +811,10 @@ async function trackOrder(env, url) {
   const no = str(url.searchParams.get('no'), 30).toUpperCase();
   const phone = str(url.searchParams.get('phone'), 20).replace(/\D/g, '').slice(-11);
   if (!no || phone.length !== 11) return bad('Enter your order number and mobile number.');
-  const o = await env.DB.prepare('SELECT order_no, created_at, phone, status, items, total, delivery, payment, tracking_code FROM orders WHERE order_no = ? OR old_order_no = ? ORDER BY id DESC LIMIT 1').bind(no, no).first();
+  const o = await env.DB.prepare('SELECT order_no, created_at, phone, status, items, total, delivery, payment, tracking_code, consignment, courier_status, courier_cod_status, courier_status_checked_at, courier_last_update, paid_amount FROM orders WHERE order_no = ?').bind(no).first();
   if (!o || o.phone.replace(/\D/g, '').slice(-11) !== phone) return bad('No order found with this number and phone.', 404);
-  return json({ orderNo: o.order_no, createdAt: o.created_at, status: o.status, total: o.total, delivery: o.delivery, payment: o.payment, tracking: o.tracking_code || '',
+  return json({ orderNo: o.order_no, createdAt: o.created_at, status: o.status, total: o.total, delivery: o.delivery, payment: o.payment, tracking: o.tracking_code || '', consignment: o.consignment || '',
+    courierStatus: o.courier_status || '', codStatus: o.courier_cod_status || '', checkedAt: o.courier_status_checked_at || '', lastUpdate: o.courier_last_update || '',
     items: JSON.parse(o.items || '[]').map(l => ({ name: l.name, color: l.color, size: l.size, qty: l.qty, custom: !!l.custom })) });
 }
 
@@ -961,51 +900,6 @@ async function deleteCategory(env, id) {
 }
 
 // ---------- admin: products ----------
-// ---------- Facebook Page: post a product straight from admin ----------
-// Needs two Cloudflare secrets: FB_PAGE_ID and FB_PAGE_TOKEN (a Page access token with pages_manage_posts).
-const fbReady = env => !!(env.FB_PAGE_ID && env.FB_PAGE_TOKEN);
-async function fbStatus(env) {
-  await ensureSchema(env);
-  const posts = (await env.DB.prepare('SELECT * FROM fb_posts ORDER BY id DESC LIMIT 100').all()).results;
-  return json({ ready: fbReady(env), pageId: env.FB_PAGE_ID || null, posts: posts.map(x => ({ ...x, url: x.post_id ? 'https://www.facebook.com/' + x.post_id : '' })) });
-}
-async function fbGraph(env, path, fields) {
-  const body = new URLSearchParams({ ...fields, access_token: env.FB_PAGE_TOKEN });
-  const r = await fetch('https://graph.facebook.com/' + path, { method: 'POST', body });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok || d.error) throw new Error((d.error && d.error.message) || 'Facebook did not accept the post (' + r.status + ').');
-  return d;
-}
-async function fbPost(req, env, url, user) {
-  if (!fbReady(env)) return bad('Facebook is not connected yet. Add FB_PAGE_ID and FB_PAGE_TOKEN in Cloudflare (see the steps on this page).');
-  const b = await readJson(req) || {};
-  const code = str(b.code, 40).toUpperCase();
-  const p = await env.DB.prepare('SELECT * FROM products WHERE code = ?').bind(code).first();
-  if (!p) return bad('Product not found.', 404);
-  const message = str(b.message, 5000);
-  if (message.length < 3) return bad('Write the post text.');
-  const link = `${url.origin}/p/${encodeURIComponent(p.code)}`;
-  const photos = imgs(p.images).slice(0, Math.min(6, Math.max(1, int(b.photos, 4))));
-  let mode = b.mode === 'link' || !photos.length ? 'link' : 'photos', res;
-  try {
-    if (mode === 'photos') {
-      const ids = [];
-      for (const k of photos) ids.push((await fbGraph(env, `${env.FB_PAGE_ID}/photos`, { url: `${url.origin}/img/${k}`, published: 'false' })).id);
-      const f = { message: message.includes(link) ? message : message + '\n' + link };
-      ids.forEach((id, i) => { f[`attached_media[${i}]`] = JSON.stringify({ media_fbid: id }); });
-      res = await fbGraph(env, `${env.FB_PAGE_ID}/feed`, f);
-    }
-  } catch (e) { mode = 'link'; console.error('fb photos', e); }
-  if (mode === 'link') {
-    try { res = await fbGraph(env, `${env.FB_PAGE_ID}/feed`, { message, link }); }
-    catch (e) { return bad(String(e.message || e).slice(0, 300), 502); }
-  }
-  await env.DB.prepare('INSERT INTO fb_posts (product_code, post_id, mode, message, created_by) VALUES (?,?,?,?,?)')
-    .bind(p.code, res.id || res.post_id || '', mode, message.slice(0, 1000), user.name).run();
-  await audit(env, user, 'ADD', 'facebook', p.code, `Posted to Facebook Page (${mode}) ${res.id || ''}`);
-  return json({ ok: true, mode, postId: res.id || '', url: res.id ? 'https://www.facebook.com/' + res.id : '' });
-}
-
 async function adminProducts(env) {
   const [prods, sizes] = await Promise.all([
     env.DB.prepare('SELECT * FROM products ORDER BY sort, id DESC').all(),
@@ -1033,7 +927,7 @@ async function saveProduct(req, env, id, ctx) {
     fabric_en: str(b.fabric_en, 150), fabric_bn: str(b.fabric_bn, 150), gsm: intOrNull(b.gsm),
     color_en: str(b.color_en, 60), color_bn: str(b.color_bn, 60), color_hex: hex,
     price, compare_price: intOrNull(b.compare_price), cost: intOrNull(b.cost), badge_en: str(b.badge_en, 40), badge_bn: str(b.badge_bn, 40),
-    is_new: b.is_new ? 1 : 0, active: b.active ? 1 : 0, made_to_order: b.made_to_order ? 1 : 0, sort: int(b.sort), images: JSON.stringify(images)
+    is_new: b.is_new ? 1 : 0, active: b.active ? 1 : 0, sort: int(b.sort), images: JSON.stringify(images)
   };
   const sizes = (Array.isArray(b.sizes) ? b.sizes : []).map((s, i) => ({ id: int(s.id), label: str(s.label, 30), stock: Math.max(0, int(s.stock)), sort: i })).filter(s => s.label);
   if (!sizes.length) return bad('Add at least one size.');
@@ -1118,7 +1012,7 @@ async function adminOrders(env, url) {
   const q = str(url.searchParams.get('q'), 40);
   let sql = 'SELECT * FROM orders', where = [], args = [];
   if (ORDER_STATUSES.includes(status)) { where.push('status = ?'); args.push(status); }
-  if (q) { where.push("(order_no LIKE ? OR COALESCE(old_order_no, '') LIKE ? OR phone LIKE ? OR name LIKE ?)"); args.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`); }
+  if (q) { where.push('(order_no LIKE ? OR phone LIKE ? OR name LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
   if (url.searchParams.get('custom') === '1') where.push(`items LIKE '%"custom":true%'`);
   const ch = str(url.searchParams.get('channel'), 20);
   if (ch) { where.push("COALESCE(channel, 'website') = ?"); args.push(ch); }
@@ -1147,6 +1041,24 @@ async function updateOrder(req, env, id, ctx) {
     await env.DB.prepare('UPDATE orders SET admin_note = ? WHERE id = ?').bind(str(b.admin_note, 1000), id).run();
     return json({ ok: true });
   }
+  // Manual Steadfast tracking only: no status change, no stock/account change, no new parcel.
+  if ((b.tracking_code != null || b.consignment != null) && b.status == null) {
+    const clean = v => str(v, 30).trim();
+    const okCode = v => v === '' || /^[A-Za-z0-9][A-Za-z0-9\-]{3,29}$/.test(v);
+    const tracking = b.tracking_code != null ? clean(b.tracking_code) : o.tracking_code || '';
+    let consignment = b.consignment != null ? clean(b.consignment) : o.consignment || '';
+    if (!okCode(tracking) || !okCode(consignment)) return bad('Tracking / consignment number looks wrong. Use letters, digits and hyphens only.');
+    // Steadfast consignment IDs are numeric. When only a numeric tracking code
+    // was entered manually, use it as the consignment key too (they are the
+    // same number for manually booked parcels such as 330053456). An
+    // alphanumeric tracking code (e.g. 15BAEB8A) must NOT be copied there, or
+    // the consignment lookup would fail; it is looked up by tracking code.
+    if (tracking && !consignment && /^\d+$/.test(tracking)) consignment = tracking;
+    if (!tracking) consignment = consignment && b.consignment != null ? consignment : '';
+    await env.DB.prepare('UPDATE orders SET tracking_code = ?, consignment = ? WHERE id = ?').bind(tracking, consignment, id).run();
+    await audit(env, null, 'EDIT', 'orders', o.order_no, `Tracking saved: ${tracking || '(cleared)'}${consignment && consignment !== tracking ? ' consignment ' + consignment : ''}`);
+    return json({ ok: true, tracking, consignment });
+  }
   if (!ORDER_STATUSES.includes(b.status)) return bad('Unknown status.');
   if (b.status === 'cancelled') await env.DB.prepare('UPDATE orders SET cancel_type = ?, cancel_reason = ? WHERE id = ?').bind(b.cancel_type === 'returned' ? 'returned' : 'cancelled', str(b.cancel_reason, 200), id).run();
   const items = JSON.parse(o.items || '[]').filter(l => l.sizeId);
@@ -1154,11 +1066,11 @@ async function updateOrder(req, env, id, ctx) {
   // বাতিল করলে স্টক ফেরত যায়; আবার চালু করলে স্টক আবার কমে (নিজের মাপের জুব্বার স্টক নেই)
   const fab = JSON.parse(o.items || '[]').filter(l => l.custom && l.details && l.details.fabricId && l.details.perThobe);
   if (b.status === 'cancelled' && o.status !== 'cancelled') {
-    items.forEach(l => ops.push(env.DB.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?' + NOT_MTO).bind(l.qty, l.sizeId)));
+    items.forEach(l => ops.push(env.DB.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?').bind(l.qty, l.sizeId)));
     fab.forEach(l => ops.push(env.DB.prepare('UPDATE fabrics SET stock = stock + ? WHERE id = ? AND stock IS NOT NULL').bind(l.details.perThobe * l.qty, l.details.fabricId)));
   }
   if (o.status === 'cancelled' && b.status !== 'cancelled') {
-    items.forEach(l => ops.push(env.DB.prepare('UPDATE product_sizes SET stock = MAX(0, stock - ?) WHERE id = ?' + NOT_MTO).bind(l.qty, l.sizeId)));
+    items.forEach(l => ops.push(env.DB.prepare('UPDATE product_sizes SET stock = MAX(0, stock - ?) WHERE id = ?').bind(l.qty, l.sizeId)));
     fab.forEach(l => ops.push(env.DB.prepare('UPDATE fabrics SET stock = MAX(0, stock - ?) WHERE id = ? AND stock IS NOT NULL').bind(l.details.perThobe * l.qty, l.details.fabricId)));
   }
   await env.DB.batch(ops);
@@ -1178,7 +1090,7 @@ async function deleteOrder(env, id) {
   // এখনো পাঠানো হয়নি এমন অর্ডার, বা দোকানের বিক্রি ভুল করে দেওয়া হলে, মুছলে স্টক ফেরত যায়
   if (o.status === 'new' || o.status === 'confirmed' || (o.delivery_mode === 'handover' && o.status !== 'cancelled')) {
     const all = JSON.parse(o.items || '[]');
-    all.filter(l => l.sizeId).forEach(l => ops.push(env.DB.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?' + NOT_MTO).bind(l.qty, l.sizeId)));
+    all.filter(l => l.sizeId).forEach(l => ops.push(env.DB.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?').bind(l.qty, l.sizeId)));
     all.filter(l => l.custom && l.details && l.details.fabricId && l.details.perThobe).forEach(l => ops.push(env.DB.prepare('UPDATE fabrics SET stock = stock + ? WHERE id = ? AND stock IS NOT NULL').bind(l.details.perThobe * l.qty, l.details.fabricId)));
   }
   if (o.coupon) ops.push(env.DB.prepare('UPDATE coupons SET used = MAX(0, used - 1) WHERE code = ?').bind(o.coupon));
@@ -1285,19 +1197,50 @@ async function sendToSteadfast(env, id, ctx) {
 }
 
 async function steadfastStatus(env, id) {
-  const o = await env.DB.prepare('SELECT consignment FROM orders WHERE id = ?').bind(id).first();
-  if (!o || !o.consignment) return bad('This order is not booked with Steadfast.');
+  const o = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first();
+  if (!o) return bad('Order not found.', 404);
+  const lookup = o.consignment || o.tracking_code;
+  if (!lookup) return bad('Save a Steadfast tracking / consignment number for this order first.');
+  const checkedAt = bdNow().toISOString().replace('T', ' ').slice(0, 19);
   try {
-    const d = await steadfast(env, 'status_by_cid/' + encodeURIComponent(o.consignment));
-    const st = String(d.delivery_status || '');
-    await env.DB.prepare('UPDATE orders SET courier_status = ? WHERE id = ?').bind(st, id).run();
+    // status_by_trackingcode exists for manual bookings; status_by_cid is the
+    // primary lookup for parcels booked from the admin. Try consignment first,
+    // then the tracking code, so either identifier works.
+    let d = null, used = '';
+    const attempts = [];
+    if (o.consignment) attempts.push(['status_by_cid/' + encodeURIComponent(o.consignment), 'consignment']);
+    if (o.tracking_code && o.tracking_code !== o.consignment) attempts.push(['status_by_trackingcode/' + encodeURIComponent(o.tracking_code), 'tracking']);
+    if (!attempts.length) attempts.push(['status_by_cid/' + encodeURIComponent(lookup), 'consignment']);
+    let lastErr = null;
+    for (const [path, kind] of attempts) {
+      try { d = await steadfast(env, path); used = kind; break; } catch (e) { lastErr = e; }
+    }
+    if (!d) throw lastErr || new Error('Steadfast did not return a status.');
+    const st = String(d.delivery_status || (typeof d.status === 'string' ? d.status : '') || '');
+    if (!st || st === '200') return bad('Steadfast did not return a delivery status for this parcel.');
+    // COD status is derived, not invented: Steadfast's status endpoint returns
+    // delivery_status only. Delivered = COD collected by Steadfast (balance
+    // added); cancelled = not collected; anything earlier = still pending.
+    const due = Math.max(0, (o.total || 0) - (o.paid_amount || 0));
+    const prepaid = o.payment === 'bkash' || o.payment === 'bkash_online' || o.paid;
+    const codStatus = prepaid ? 'Prepaid — no COD' : st === 'delivered' ? `COD collected by Steadfast — BDT ${due}` : st === 'partial_delivered' ? 'Partially delivered — COD partly collected' : st === 'cancelled' ? 'Cancelled — COD not collected' : `COD pending — BDT ${due}`;
+    // Optional event history for a real last-update time; ignore failures.
+    let lastUpdate = checkedAt;
+    try {
+      const hist = await steadfast(env, 'trackings_by_invoice/' + encodeURIComponent(o.order_no));
+      const rows = Array.isArray(hist) ? hist : (Array.isArray(hist.data) ? hist.data : (Array.isArray(hist.trackings) ? hist.trackings : []));
+      const times = rows.map(r => r.updated_at || r.created_at || r.date || r.time).filter(Boolean).map(String).sort();
+      if (times.length) lastUpdate = times[times.length - 1];
+    } catch (e) { /* history is optional */ }
+    await env.DB.prepare('UPDATE orders SET courier_status = ?, courier_cod_status = ?, courier_status_checked_at = ?, courier_last_update = ? WHERE id = ?')
+      .bind(st, codStatus, checkedAt, lastUpdate, id).run();
     if (st === 'delivered') {
       await env.DB.prepare("UPDATE orders SET status = 'delivered' WHERE id = ? AND status = 'shipped'").bind(id).run();
       const full = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first();
       if (full && full.status === 'delivered') await postOrderSale(env, full);
     }
     await syncInvestmentOrderSafe(env, id);
-    return json({ ok: true, status: st });
+    return json({ ok: true, status: st, deliveryStatus: st, codStatus, checkedAt, lastUpdate, consignment: o.consignment || lookup, tracking: o.tracking_code || '', lookup: used });
   } catch (e) { if (e.user) return bad(e.message); throw e; }
 }
 
@@ -1446,7 +1389,7 @@ async function adminStats(env) {
     D.prepare(`SELECT ${BD} AS d, COUNT(*) AS n, COALESCE(SUM(total), 0) AS rev FROM orders WHERE status != 'cancelled' AND ${BD} > date('now', '+6 hours', '-30 days') GROUP BY d ORDER BY d`).all(),
     D.prepare('SELECT status, COUNT(*) AS n FROM orders GROUP BY status').all(),
     D.prepare('SELECT id, order_no, name, total, status, created_at FROM orders ORDER BY id DESC LIMIT 6').all(),
-    D.prepare('SELECT p.id, p.code, p.name_en, p.color_en, s.label, s.stock FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 AND COALESCE(p.made_to_order, 0) = 0 AND s.stock <= 3 ORDER BY s.stock, p.id LIMIT 12').all(),
+    D.prepare('SELECT p.id, p.code, p.name_en, p.color_en, s.label, s.stock FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 AND s.stock <= 3 ORDER BY s.stock, p.id LIMIT 12').all(),
     D.prepare('SELECT COUNT(*) AS n FROM chats WHERE admin_unread > 0').first(),
     D.prepare('SELECT COUNT(DISTINCT phone) AS n FROM orders').first(),
     D.prepare(`SELECT items FROM orders WHERE status != 'cancelled' AND created_at > datetime('now', '-30 days') LIMIT 3000`).all(),
@@ -1564,9 +1507,9 @@ async function saveStockAlert(req, env) {
   const b = await readJson(req) || {};
   const phone = last11(b.phone);
   if (!validPhone(phone)) return bad('Enter a valid mobile number, like 01712345678.');
-  const s = await env.DB.prepare('SELECT s.id, s.label, s.stock, p.code, p.made_to_order FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE s.id = ? AND p.code = ?').bind(int(b.sizeId), str(b.code, 40)).first();
+  const s = await env.DB.prepare('SELECT s.id, s.label, s.stock, p.code FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE s.id = ? AND p.code = ?').bind(int(b.sizeId), str(b.code, 40)).first();
   if (!s) return bad('Size not found.');
-  if (s.stock > 0 || s.made_to_order) return bad('This size is in stock now. You can order it.');
+  if (s.stock > 0) return bad('This size is in stock now. You can order it.');
   await env.DB.prepare("INSERT INTO stock_alerts (product_code, size_id, size_label, phone, lang) VALUES (?,?,?,?,?) ON CONFLICT(size_id, phone) DO UPDATE SET notified_at = ''")
     .bind(s.code, s.id, s.label, phone, b.lang === 'bn' ? 'bn' : 'en').run();
   return json({ ok: true });
@@ -1761,7 +1704,7 @@ async function bkashCall(env, path, body) {
 async function bkashCreate(req, env, url) {
   if (!bkashReady(env)) return bad('Online bKash payment is not available right now.');
   const b = await readJson(req) || {};
-  const o = await env.DB.prepare("SELECT * FROM orders WHERE order_no = ? OR (old_order_no != '' AND old_order_no = ?) ORDER BY id DESC LIMIT 1").bind(str(b.orderNo, 30), str(b.orderNo, 30)).first();
+  const o = await env.DB.prepare('SELECT * FROM orders WHERE order_no = ?').bind(str(b.orderNo, 30)).first();
   if (!o || last11(o.phone) !== last11(b.phone)) return bad('Order not found.', 404);
   if (o.paid) return bad('This order is already paid.');
   if (o.status === 'cancelled') return bad('This order is cancelled.');
@@ -1825,7 +1768,7 @@ async function seoPage(req, env, url) {
       ]);
       ld = { '@context': 'https://schema.org', '@type': 'Product', name: p.name_en, sku: p.code, image: im.map(k => origin + '/img/' + k), description: p.desc_en || p.name_en,
         brand: { '@type': 'Brand', name: 'Al Hadaf' }, color: p.color_en || undefined,
-        offers: { '@type': 'Offer', price: p.price, priceCurrency: 'BDT', url: `${origin}/p/${p.code}`, availability: st.n > 0 || p.made_to_order ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock' } };
+        offers: { '@type': 'Offer', price: p.price, priceCurrency: 'BDT', url: `${origin}/p/${p.code}`, availability: st.n > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock' } };
       if (rv.n) ld.aggregateRating = { '@type': 'AggregateRating', ratingValue: Math.round(rv.a * 10) / 10, reviewCount: rv.n };
     }
   } else if (kind === 'c') {
@@ -1833,7 +1776,7 @@ async function seoPage(req, env, url) {
     if (c) { title = `${c.name_en} | Al Hadaf`; desc = `Shop ${c.name_en.toLowerCase()} at Al Hadaf. Cash on delivery all over Bangladesh.`; }
   }
   const canonical = origin + path;
-  const head = `<link rel="canonical" href="${xmlEsc(canonical)}"><meta name="twitter:card" content="summary_large_image">`
+  const head = `<link rel="canonical" href="${xmlEsc(canonical)}"><meta property="og:url" content="${xmlEsc(canonical)}"><meta name="twitter:card" content="summary_large_image">`
     + (ld ? `<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>` : '');
   return new HTMLRewriter()
     .on('title', { element(e) { if (title) e.setInnerContent(title); } })
@@ -1841,7 +1784,6 @@ async function seoPage(req, env, url) {
     .on('meta[property="og:title"]', { element(e) { if (title) e.setAttribute('content', title); } })
     .on('meta[property="og:description"]', { element(e) { if (desc) e.setAttribute('content', desc); } })
     .on('meta[property="og:image"]', { element(e) { e.setAttribute('content', image); } })
-    .on('meta[property="og:url"]', { element(e) { e.setAttribute('content', canonical); } })
     .on('meta[property="og:type"]', { element(e) { if (kind === 'p') e.setAttribute('content', 'product'); } })
     .on('head', { element(e) { e.append(head, { html: true }); } })
     .transform(new Response(page.body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' } }));
@@ -2339,7 +2281,7 @@ async function accOverview(env, from, to) {
   const today = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
   to = ok(to) ? to : today; from = ok(from) ? from : today.slice(0, 8) + '01';
   const y0 = new Date(Date.UTC(Number(to.slice(0, 4)), Number(to.slice(5, 7)) - 12, 1)).toISOString().slice(0, 10);
-  const [bal, period, cats, months, recent, parts, pr, split, allOut] = await Promise.all([
+  const [bal, period, cats, months, recent, parts, pr] = await Promise.all([
     balances(env),
     D.prepare(`SELECT COALESCE(SUM(CASE WHEN type = 'in' THEN amount END), 0) AS inn, COALESCE(SUM(CASE WHEN type = 'out' THEN amount END), 0) AS outt, COUNT(*) AS n FROM acc_entries WHERE day BETWEEN ? AND ?`).bind(from, to).first(),
     D.prepare(`SELECT c.name, c.kind, c.type, SUM(e.amount) AS v FROM acc_entries e JOIN acc_categories c ON c.id = e.category_id WHERE e.day BETWEEN ? AND ? GROUP BY c.id ORDER BY v DESC`).bind(from, to).all(),
@@ -2347,30 +2289,12 @@ async function accOverview(env, from, to) {
     D.prepare(`SELECT e.*, c.name AS category, c.kind, a.name AS account, t.name AS to_account, p.name AS partner FROM acc_entries e LEFT JOIN acc_categories c ON c.id = e.category_id
       LEFT JOIN acc_accounts a ON a.id = e.account_id LEFT JOIN acc_accounts t ON t.id = e.to_account_id LEFT JOIN acc_partners p ON p.id = e.partner_id ORDER BY e.day DESC, e.id DESC LIMIT 10`).all(),
     partnersSummary(env),
-    mixedProfit(env, from, to, 'all'),
-    // Capital is money put in, not money earned: show it apart from joma (sales etc.).
-    D.prepare(`SELECT
-        COALESCE(SUM(CASE WHEN e.type = 'in' AND e.source = 'investment' THEN e.amount END), 0) AS invest_in,
-        COALESCE(SUM(CASE WHEN e.type = 'in' AND c.kind = 'capital' AND COALESCE(e.source, '') != 'investment' THEN e.amount END), 0) AS share_in,
-        COALESCE(SUM(CASE WHEN e.type = 'out' AND e.source = 'investment' AND c.kind = 'payout' THEN e.amount END), 0) AS invest_payout
-      FROM acc_entries e LEFT JOIN acc_categories c ON c.id = e.category_id WHERE e.day BETWEEN ? AND ?`).bind(from, to).first(),
-    // All khoroch since the start, by kind (transfers are not khoroch).
-    D.prepare(`SELECT COALESCE(c.kind, 'expense') AS kind, COALESCE(e.source, '') = 'investment' AS inv, COUNT(*) AS n, MIN(e.day) AS first, SUM(e.amount) AS v
-      FROM acc_entries e LEFT JOIN acc_categories c ON c.id = e.category_id WHERE e.type = 'out' GROUP BY 1, 2`).all()
+    mixedProfit(env, from, to, 'all')
   ]);
-  const outBy = k => allOut.results.filter(r => r.kind === k).reduce((t, r) => t + r.v, 0);
-  const totalOut = {
-    all: allOut.results.reduce((t, r) => t + r.v, 0), n: allOut.results.reduce((t, r) => t + r.n, 0),
-    since: allOut.results.map(r => r.first).filter(Boolean).sort()[0] || null,
-    goods: outBy('stock'), machine: outBy('asset'), running: outBy('expense') + outBy('courier'),
-    investorPayout: allOut.results.filter(r => r.kind === 'payout' && r.inv).reduce((t, r) => t + r.v, 0),
-    partnerPayout: allOut.results.filter(r => r.kind === 'payout' && !r.inv).reduce((t, r) => t + r.v, 0),
-    loan: outBy('loan_repay') };
   const stockBought = cats.results.filter(c => c.kind === 'stock').reduce((t, c) => t + c.v, 0);
   return { from, to, accounts: bal, cashNow: bal.filter(a => a.kind !== 'courier' && a.active).reduce((t, a) => t + a.balance, 0),
     courierDue: bal.filter(a => a.kind === 'courier').reduce((t, a) => t + a.balance, 0),
-    periodIn: period.inn, periodOut: period.outt, entries: period.n,
-    totalOut, periodInvestIn: split.invest_in, periodShareIn: split.share_in, periodInvestPayout: split.invest_payout, categories: cats.results, months: months.results, recent: recent.results,
+    periodIn: period.inn, periodOut: period.outt, entries: period.n, categories: cats.results, months: months.results, recent: recent.results,
     stockBought, profit: { net: pr.net, revenue: pr.revenue, margin: pr.margin, missing: pr.missing, old: pr.oldPart, new: pr.newPart, cut: pr.cut }, ...parts };
 }
 
@@ -2569,22 +2493,16 @@ function invOrderMoney(order, line, allocQty, fin) {
   return { gross_revenue: invRound(gross), discount_allocated: discount, delivery_income: delivery,
     net_revenue: invRound(gross - discount + delivery), courier_cost: courier, cod_fee: cod };
 }
-function invLotCodes(v) {
-  return [...new Set(String(v || '').split(/[\s,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean))].slice(0, 200);
-}
 async function invAllocateOrder(env, order, lots, capacity, fin) {
   const items = JSON.parse(order.items || '[]');
   const returned = order.status === 'cancelled' && order.cancel_type === 'returned';
   const ops = [];
   items.forEach((line, lineIndex) => {
-    if (line.custom) return;
-    const code = String(line.code || '').trim().toUpperCase();
-    if (!line.sizeId && !code) return;
+    if (!line.sizeId || line.custom) return;
     let need = Math.max(0, int(line.qty));
     for (const lot of lots) {
       if (need <= 0) break;
-      if (lot.purchase_date > order.day) continue;
-      if (lot.lot_type === 'range' ? !invLotCodes(lot.codes).includes(code) : (!line.sizeId || lot.size_id !== int(line.sizeId))) continue;
+      if (lot.size_id !== int(line.sizeId) || lot.purchase_date > order.day) continue;
       const available = Math.max(0, capacity.get(lot.id) || 0);
       const qty = Math.min(need, available);
       if (qty <= 0) continue;
@@ -2593,8 +2511,7 @@ async function invAllocateOrder(env, order, lots, capacity, fin) {
         (pool_id, lot_id, order_id, order_no, line_index, product_code, size_id, size_label, qty, unit_cost, order_status, order_day,
          gross_revenue, discount_allocated, delivery_income, net_revenue, courier_cost, cod_fee)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .bind(lot.pool_id, lot.id, order.id, order.order_no, lineIndex, line.code || lot.product_code,
-          lot.lot_type === 'range' ? (int(line.sizeId) || null) : lot.size_id, lot.lot_type === 'range' ? str(line.size || '', 40) : lot.size_label,
+        .bind(lot.pool_id, lot.id, order.id, order.order_no, lineIndex, line.code || lot.product_code, lot.size_id, lot.size_label,
           qty, lot.unit_cost, order.status, order.day, money.gross_revenue, money.discount_allocated, money.delivery_income,
           money.net_revenue, money.courier_cost, money.cod_fee));
       // A returned parcel goes back to stock, so it records courier loss but does not consume the lot.
@@ -2671,8 +2588,7 @@ async function investmentData(env) {
     const contribs = contributions.results.filter(c => c.pool_id === pool.id).map(c => {
       const inv = c.investment_id ? invById[c.investment_id] : null;
       return { ...c, investor_name: inv ? inv.investor_name : c.contributor_name,
-        profit_pct: inv ? inv.profit_pct : null, loss_pct: inv ? inv.loss_pct : null,
-        profit_basis: inv ? (inv.profit_basis || 'own') : null, investment_status: inv ? inv.status : null };
+        profit_pct: inv ? inv.profit_pct : null, loss_pct: inv ? inv.loss_pct : null, investment_status: inv ? inv.status : null };
     });
     const totalFunding = contribs.reduce((s, c) => s + c.amount, 0);
     const poolLots = lots.results.filter(l => l.pool_id === pool.id).map(l => {
@@ -2711,15 +2627,23 @@ async function investmentData(env) {
         payout_count: payouts.results.filter(pay => pay.settlement_id === x.id).length }));
     const lastSettlement = poolSettlements.length ? poolSettlements.map(x => x.period_end).sort().slice(-1)[0] : '';
     const unsettledNet = invRound(events.filter(e => !lastSettlement || e.day > lastSettlement).reduce((sum, e) => sum + e.net, 0));
-    const shares = invShares(contribs, events);
     const enrichedContribs = contribs.map(c => {
-      const { attributable, share, eligibleNet } = shares.get(c.id);
+      let attributable = 0;
+      for (const e of events) {
+        const active = contribs.filter(x => !x.contribution_date || x.contribution_date <= e.day);
+        const activeTotal = active.reduce((sum, x) => sum + x.amount, 0);
+        if (activeTotal > 0 && active.some(x => x.id === c.id)) attributable += e.net * c.amount / activeTotal;
+      }
+      attributable = invRound(attributable);
+      const share = c.source_type === 'investor'
+        ? invRound(attributable >= 0 ? attributable * (c.profit_pct || 0) / 100 : attributable * (c.loss_pct || 0) / 100)
+        : attributable;
       const settledShare = invRound(poolSettlements.flatMap(x => x.lines)
         .filter(l => c.investment_id ? l.investment_id === c.investment_id : l.source_type === 'own' && l.contributor_name === c.contributor_name)
         .reduce((sum, l) => sum + l.share_amount, 0));
       const daysInPool = c.contribution_date ? Math.max(0, Math.round((Date.now() + 6 * 3600e3 - Date.parse(c.contribution_date + 'T00:00:00Z')) / 86400e3)) : 0;
       return { ...c, funding_pct: totalFunding ? invRound(c.amount / totalFunding * 100) : 0,
-        attributable_net: attributable, eligible_net: eligibleNet, share_amount: share, settled_share: settledShare,
+        attributable_net: attributable, share_amount: share, settled_share: settledShare,
         unsettled_share: invRound(share - settledShare), days_in_pool: daysInPool, weighted_balance: c.amount * daysInPool };
     });
     return { ...pool, contributions: enrichedContribs, lots: poolLots, expenses: poolExpenses, settlements: poolSettlements,
@@ -2758,47 +2682,11 @@ async function investmentData(env) {
   return { investments: investmentSummaries, pools: poolSummaries, accounts: accounts.results, finance: fin,
     formula: 'Pool net = delivered net revenue (item price - discount/bundle/coupon share + delivery share) - lot cost - courier - COD fee - direct pool expenses. Returned parcels charge courier only. Then funding % attribution, then investor profit/loss %.' };
 }
-// Shares for one pool over a list of events {day, net}.
-// 1) attributable: each event is split by funding % among contributions dated on/before it.
-// 2) investor share:
-//    - profit, basis 'pool': profit % of the pool net the investor was in (% of total profit).
-//    - profit, basis 'own' : profit % of the investor's attributable part.
-//    - loss (either basis) : loss % of the investor's attributable (capital-proportional) loss.
-// 3) own capital (Al Hadaf) gets its attributable part plus whatever the investors' terms leave
-//    (attributable - share), split by own contribution amount, so all shares add up to pool net.
-function invShares(contribs, events) {
-  const out = new Map();
-  for (const c of contribs) {
-    let attributable = 0, eligibleNet = 0;
-    for (const e of events) {
-      const active = contribs.filter(x => !x.contribution_date || x.contribution_date <= e.day);
-      const activeTotal = active.reduce((sum, x) => sum + x.amount, 0);
-      if (activeTotal > 0 && active.some(x => x.id === c.id)) { attributable += e.net * c.amount / activeTotal; eligibleNet += e.net; }
-    }
-    attributable = invRound(attributable); eligibleNet = invRound(eligibleNet);
-    let share = attributable;
-    if (c.source_type === 'investor') {
-      const byPool = (c.profit_basis || 'own') === 'pool';
-      const inProfit = byPool ? eligibleNet >= 0 : attributable >= 0;
-      share = inProfit
-        ? invRound(Math.max(0, byPool ? eligibleNet : attributable) * (c.profit_pct || 0) / 100)
-        : invRound(Math.min(0, attributable) * (c.loss_pct || 0) / 100);
-    }
-    out.set(c.id, { attributable, eligibleNet, share });
-  }
-  const owns = contribs.filter(c => c.source_type !== 'investor');
-  const ownTotal = owns.reduce((sum, c) => sum + c.amount, 0);
-  const left = contribs.filter(c => c.source_type === 'investor')
-    .reduce((sum, c) => sum + out.get(c.id).attributable - out.get(c.id).share, 0);
-  if (ownTotal > 0 && left) for (const c of owns) { const r = out.get(c.id); r.share = invRound(r.attributable + left * c.amount / ownTotal); }
-  return out;
-}
 function invValidateInvestment(b, old) {
   const name = str(b.investor_name ?? (old && old.investor_name), 100);
   const capital = Math.round(Number(b.capital ?? (old && old.capital)) || 0);
   const profitPct = invPct(b.profit_pct ?? (old && old.profit_pct));
   const lossPct = invPct(b.loss_pct ?? (old && old.loss_pct));
-  const profitBasis = (b.profit_basis ?? (old && old.profit_basis) ?? 'pool') === 'own' ? 'own' : 'pool';
   const start = str(b.start_date ?? (old && old.start_date), 10);
   const status = ['active', 'paused', 'closed'].includes(b.status ?? (old && old.status)) ? (b.status ?? old.status) : 'active';
   if (name.length < 2) return { error: 'Write the investor name.' };
@@ -2806,7 +2694,7 @@ function invValidateInvestment(b, old) {
   if (profitPct == null || lossPct == null) return { error: 'Profit and loss % must be between 0 and 100.' };
   if (!invDayOk(start)) return { error: 'Choose the start date.' };
   return { value: { investor_name: name, phone: str(b.phone ?? (old && old.phone), 30), capital,
-    profit_pct: profitPct, loss_pct: lossPct, profit_basis: profitBasis, start_date: start, status, note: str(b.note ?? (old && old.note), 1000) } };
+    profit_pct: profitPct, loss_pct: lossPct, start_date: start, status, note: str(b.note ?? (old && old.note), 1000) } };
 }
 async function invValidateContributions(env, rows, poolId) {
   if (!Array.isArray(rows) || !rows.length) return { error: 'Add at least one funding contribution (investor or own capital).' };
@@ -2896,8 +2784,8 @@ async function investmentsApi(req, env, parts, m, url, user) {
     if (m === 'POST') {
       const v = invValidateInvestment(body);
       if (v.error) return bad(v.error);
-      const r = await D.prepare(`INSERT INTO investments (investor_name, phone, capital, profit_pct, loss_pct, profit_basis, start_date, status, note, created_by)
-        VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(v.value.investor_name, v.value.phone, v.value.capital, v.value.profit_pct, v.value.loss_pct, v.value.profit_basis,
+      const r = await D.prepare(`INSERT INTO investments (investor_name, phone, capital, profit_pct, loss_pct, start_date, status, note, created_by)
+        VALUES (?,?,?,?,?,?,?,?,?)`).bind(v.value.investor_name, v.value.phone, v.value.capital, v.value.profit_pct, v.value.loss_pct,
         v.value.start_date, v.value.status, v.value.note, user.name).run();
       await audit(env, user, 'ADD', 'investments', r.meta.last_row_id, `${v.value.investor_name}, capital ${v.value.capital}, profit ${v.value.profit_pct}%, loss ${v.value.loss_pct}%`);
       return json({ ok: true, id: r.meta.last_row_id });
@@ -2983,8 +2871,19 @@ async function investmentsApi(req, env, parts, m, url, user) {
       const r = await D.prepare('INSERT INTO pool_settlements (pool_id, period_start, period_end, pool_net, note, created_by) VALUES (?,?,?,?,?,?)')
         .bind(poolId, last || '', periodEnd, poolNet, str(body.note, 500), user.name).run();
       const sid = r.meta.last_row_id;
-      const shares = invShares(found.contributions, events);
-      const lines = found.contributions.map(c => ({ c, ...shares.get(c.id) }));
+      const lines = found.contributions.map(c => {
+        let attributable = 0;
+        for (const e of events) {
+          const active = found.contributions.filter(x => !x.contribution_date || x.contribution_date <= e.day);
+          const activeTotal = active.reduce((sum, x) => sum + x.amount, 0);
+          if (activeTotal > 0 && active.some(x => x.id === c.id)) attributable += e.net * c.amount / activeTotal;
+        }
+        attributable = invRound(attributable);
+        const share = c.source_type === 'investor'
+          ? invRound(attributable >= 0 ? attributable * (c.profit_pct || 0) / 100 : attributable * (c.loss_pct || 0) / 100)
+          : attributable;
+        return { c, attributable, share };
+      });
       await D.batch(lines.map(({ c, attributable, share }) => D.prepare(`INSERT INTO pool_settlement_lines
         (settlement_id, pool_id, contribution_id, investment_id, source_type, contributor_name, contribution_amount, attributable_net, share_amount)
         VALUES (?,?,?,?,?,?,?,?,?)`).bind(sid, poolId, c.id, c.investment_id, c.source_type, c.contributor_name, c.amount, attributable, share)));
@@ -3021,40 +2920,6 @@ async function investmentsApi(req, env, parts, m, url, user) {
       if (m === 'POST' || (m === 'PUT' && lotId)) {
         const old = lotId ? await D.prepare('SELECT * FROM purchase_lots WHERE id = ? AND pool_id = ?').bind(lotId, poolId).first() : null;
         if (lotId && !old) return bad('Lot not found.', 404);
-        const lotType = (body.lot_type ?? (old && old.lot_type) ?? 'size') === 'range' ? 'range' : 'size';
-        if (old && (old.lot_type || 'size') !== lotType) {
-          const alloc = await D.prepare('SELECT COUNT(*) AS n FROM lot_allocations WHERE lot_id = ?').bind(lotId).first();
-          if (alloc.n) return bad('This lot already has allocations. Its type cannot be changed.');
-        }
-        if (lotType === 'range') {
-          const name = str(body.lot_name ?? (old && old.product_code), 60);
-          const codes = invLotCodes(body.codes ?? (old && old.codes));
-          const qty = Math.round(Number(body.qty ?? (old && old.qty)) || 0);
-          const unitCost = Math.round(Number(body.unit_cost ?? (old && old.unit_cost)) || 0);
-          const purchaseDate = str(body.purchase_date ?? (old && old.purchase_date), 10);
-          if (name.length < 2) return bad('Write the range name (e.g. Low range).');
-          if (!codes.length) return bad('Add at least one product code for this range.');
-          if (qty <= 0 || unitCost < 0 || !invDayOk(purchaseDate)) return bad('Enter number of jubbas, cost per jubba and purchase date.');
-          const activeAlloc = old ? await D.prepare(`SELECT COALESCE(SUM(a.qty),0) AS v FROM lot_allocations a JOIN orders o ON o.id = a.order_id
-            WHERE a.lot_id = ? AND o.status != 'cancelled'`).bind(lotId).first() : { v: 0 };
-          if (qty < activeAlloc.v) return bad(`Quantity cannot be less than already allocated (${activeAlloc.v}).`);
-          const funding = await D.prepare('SELECT COALESCE(SUM(amount),0) AS v FROM pool_contributions WHERE pool_id = ?').bind(poolId).first();
-          const spentOther = await D.prepare('SELECT COALESCE(SUM(qty * unit_cost),0) AS v FROM purchase_lots WHERE pool_id = ? AND id != ?')
-            .bind(poolId, lotId || 0).first();
-          if (spentOther.v + qty * unitCost > funding.v)
-            return bad(`Lot cost exceeds pool funding. Remaining funding is ${funding.v - spentOther.v}.`);
-          const vals = [name, codes.join(', '), qty, unitCost, purchaseDate,
-            str(body.supplier ?? (old && old.supplier), 120), str(body.note ?? (old && old.note), 500)];
-          let id = lotId;
-          if (old) await D.prepare(`UPDATE purchase_lots SET lot_type='range', product_id=NULL, product_code=?, codes=?, size_id=NULL, size_label='Any size',
-            qty=?, unit_cost=?, purchase_date=?, supplier=?, note=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(...vals, lotId).run();
-          else id = (await D.prepare(`INSERT INTO purchase_lots
-            (pool_id, lot_type, product_id, product_code, codes, size_id, size_label, qty, unit_cost, purchase_date, supplier, note, created_by)
-            VALUES (?, 'range', NULL, ?, ?, NULL, 'Any size', ?, ?, ?, ?, ?, ?)`).bind(poolId, ...vals, user.name).run()).meta.last_row_id;
-          await audit(env, user, old ? 'EDIT' : 'ADD', 'investments', 'lot-' + id,
-            `${pool.name}: ${name} [${codes.join(', ')}] x${qty} @${unitCost}`);
-          return json({ ok: true, id, note: 'Lot saved. Use Sync allocations to allocate eligible orders.' });
-        }
         const sizeId = int(body.size_id ?? (old && old.size_id));
         const size = await D.prepare(`SELECT s.id, s.label, s.stock, p.id AS product_id, p.code, p.name_en, p.color_en
           FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE s.id = ?`).bind(sizeId).first();
@@ -3170,9 +3035,9 @@ async function investmentsApi(req, env, parts, m, url, user) {
       if (v.error) return bad(v.error);
       const contributed = await D.prepare('SELECT COALESCE(SUM(amount),0) AS v FROM pool_contributions WHERE investment_id = ?').bind(invId).first();
       if (v.value.capital < contributed.v) return bad(`Capital cannot be less than already contributed to pools (${contributed.v}).`);
-      await D.prepare(`UPDATE investments SET investor_name=?, phone=?, capital=?, profit_pct=?, loss_pct=?, profit_basis=?, start_date=?, status=?, note=?,
+      await D.prepare(`UPDATE investments SET investor_name=?, phone=?, capital=?, profit_pct=?, loss_pct=?, start_date=?, status=?, note=?,
         updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(v.value.investor_name, v.value.phone, v.value.capital, v.value.profit_pct,
-        v.value.loss_pct, v.value.profit_basis, v.value.start_date, v.value.status, v.value.note, invId).run();
+        v.value.loss_pct, v.value.start_date, v.value.status, v.value.note, invId).run();
       if (v.value.investor_name !== inv.investor_name) {
         await D.batch([
           D.prepare('UPDATE pool_contributions SET contributor_name=? WHERE investment_id=?').bind(v.value.investor_name, invId),
@@ -3278,16 +3143,15 @@ const bdNow = () => new Date(Date.now() + 6 * 3600e3);
 async function salesMeta(env) {
   const D = env.DB;
   const [prods, sizes, accs] = await Promise.all([
-    D.prepare('SELECT id, code, name_en, color_en, color_hex, price, cost, images, made_to_order FROM products WHERE active = 1 ORDER BY sort, id').all(),
-    D.prepare(`SELECT s.id, s.product_id, s.label, CASE WHEN p.made_to_order = 1 THEN ${MTO_STOCK} ELSE s.stock END AS stock FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 ORDER BY s.sort, s.id`).all(),
+    D.prepare('SELECT id, code, name_en, color_en, color_hex, price, cost, images FROM products WHERE active = 1 ORDER BY sort, id').all(),
+    D.prepare('SELECT s.id, s.product_id, s.label, s.stock FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 ORDER BY s.sort, s.id').all(),
     D.prepare("SELECT id, name, kind FROM acc_accounts WHERE active = 1 AND kind != 'courier' ORDER BY sort, id").all()
   ]);
   const by = {};
   sizes.results.forEach(z => (by[z.product_id] = by[z.product_id] || []).push({ id: z.id, label: z.label, stock: z.stock }));
-  const [fin, shop] = await Promise.all([getFinance(env), getShop(env)]);
+  const fin = await getFinance(env);
   return { channels: CHANNELS, accounts: accs.results, courierRates: { inside: fin.courier_inside, outside: fin.courier_outside },
-    deliveryRates: { inside: shop.delivery_inside, outside: shop.delivery_outside },
-    products: prods.results.map(p => ({ id: p.id, code: p.code, name: p.name_en, color: p.color_en, hex: p.color_hex, price: p.price, mto: !!p.made_to_order, image: imgs(p.images)[0] ? '/img/' + imgs(p.images)[0] : '', sizes: by[p.id] || [] })) };
+    products: prods.results.map(p => ({ id: p.id, code: p.code, name: p.name_en, color: p.color_en, hex: p.color_hex, price: p.price, image: imgs(p.images)[0] ? '/img/' + imgs(p.images)[0] : '', sizes: by[p.id] || [] })) };
 }
 
 // দোকান/ফেসবুক/হোয়াটসঅ্যাপের বিক্রি: অর্ডার হিসেবেই রাখা হয়, তাই রিপোর্ট, কাস্টমার, স্টক, লাভ সব এক জায়গায়
@@ -3304,7 +3168,7 @@ async function createSale(req, env, user, ctx) {
   const raw = (Array.isArray(b.items) ? b.items : []).slice(0, 40);
   if (!raw.length) return bad('Add at least one item.');
   const sizeIds = raw.filter(i => i.sizeId).map(i => int(i.sizeId));
-  const rows = sizeIds.length ? (await D.prepare(`SELECT s.id, s.label, s.stock, p.id AS pid, p.code, p.name_en, p.color_en, p.price, p.cost, p.made_to_order FROM product_sizes s JOIN products p ON p.id = s.product_id
+  const rows = sizeIds.length ? (await D.prepare(`SELECT s.id, s.label, s.stock, p.id AS pid, p.code, p.name_en, p.color_en, p.price, p.cost FROM product_sizes s JOIN products p ON p.id = s.product_id
     WHERE s.id IN (${sizeIds.map(() => '?').join(',')})`).bind(...sizeIds).all()).results : [];
   const byId = Object.fromEntries(rows.map(r => [r.id, r]));
   const lines = [];
@@ -3313,7 +3177,7 @@ async function createSale(req, env, user, ctx) {
     if (i.sizeId) {
       const r = byId[int(i.sizeId)];
       if (!r) return bad('A product in the sale was not found.');
-      if (!r.made_to_order && r.stock < qty && !b.allow_negative) return bad(`${r.name_en} ${r.label}: only ${r.stock} in stock.`);
+      if (r.stock < qty && !b.allow_negative) return bad(`${r.name_en} ${r.label}: only ${r.stock} in stock.`);
       lines.push({ sizeId: r.id, productId: r.pid, code: r.code, name: r.name_en, color: r.color_en, size: r.label, qty, price: Math.max(0, int(i.price, r.price)), cost: r.cost == null ? null : r.cost });
     } else {
       const nm = str(i.name, 100);
@@ -3323,8 +3187,7 @@ async function createSale(req, env, user, ctx) {
   }
   if (!lines.length) return bad('Add at least one item.');
   const subtotal = lines.reduce((t, l) => t + l.price * l.qty, 0);
-  // Delivery charge only when it goes by courier (a hand sale has no delivery).
-  const delivery = mode === 'courier' ? Math.max(0, int(b.delivery)) : 0, discount = Math.min(subtotal, Math.max(0, int(b.discount)));
+  const delivery = Math.max(0, int(b.delivery)), discount = Math.min(subtotal, Math.max(0, int(b.discount)));
   const total = subtotal + delivery - discount;
   // কুরিয়ারকে আসলে কত দিতে হলো, আর সেটা এখনই কোন অ্যাকাউন্ট থেকে দেওয়া হলো (খালি = পরে কুরিয়ার কেটে নেবে)
   const courierCost = mode === 'courier' && b.courier_cost !== '' && b.courier_cost != null ? Math.max(0, int(b.courier_cost)) : null;
@@ -3339,16 +3202,16 @@ async function createSale(req, env, user, ctx) {
   const accIds = new Set((await D.prepare('SELECT id FROM acc_accounts').all()).results.map(a => a.id));
   if (pays.some(p => !accIds.has(p.account_id))) return bad('Choose where the money came in.');
   // স্টক কমানো
-  const st = lines.filter(l => l.sizeId && !(byId[l.sizeId] && byId[l.sizeId].made_to_order));
+  const st = lines.filter(l => l.sizeId);
   if (st.length) {
-    const res = await D.batch(st.map(l => D.prepare(`UPDATE product_sizes SET stock = stock - ? WHERE id = ?${b.allow_negative ? '' : ' AND stock >= ?'}` + NOT_MTO).bind(...(b.allow_negative ? [l.qty, l.sizeId] : [l.qty, l.sizeId, l.qty]))));
+    const res = await D.batch(st.map(l => D.prepare(`UPDATE product_sizes SET stock = stock - ? WHERE id = ?${b.allow_negative ? '' : ' AND stock >= ?'}`).bind(...(b.allow_negative ? [l.qty, l.sizeId] : [l.qty, l.sizeId, l.qty]))));
     if (res.some(r => !r.meta.changes)) {
-      const undo = st.filter((l, i) => res[i].meta.changes).map(l => D.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?' + NOT_MTO).bind(l.qty, l.sizeId));
+      const undo = st.filter((l, i) => res[i].meta.changes).map(l => D.prepare('UPDATE product_sizes SET stock = stock + ? WHERE id = ?').bind(l.qty, l.sizeId));
       if (undo.length) await D.batch(undo);
       return bad('Some items just ran out of stock. Check the sizes.');
     }
   }
-  const orderNo = await nextOrderNo(env);
+  const orderNo = 'AH' + day.slice(2).replace(/-/g, '') + String(Math.floor(Math.random() * 9000) + 1000);
   const payKinds = pays.length ? (await D.prepare(`SELECT id, kind FROM acc_accounts WHERE id IN (${pays.map(() => '?').join(',')})`).bind(...pays.map(p => p.account_id)).all()).results : [];
   const payment = paid >= total && payKinds.every(a => a.kind === 'bkash' || a.kind === 'nagad') && payKinds.length ? 'bkash' : 'cod';
   const created = `${day} ${bdNow().toISOString().slice(11, 19)}`;
@@ -3410,7 +3273,7 @@ async function editOrder(req, env, id, user) {
   if (o.status !== 'cancelled') {
     const qtyOf = list => { const m = {}; list.filter(l => l.sizeId).forEach(l => { m[l.sizeId] = (m[l.sizeId] || 0) + l.qty; }); return m; };
     const a = qtyOf(old), c = qtyOf(newItems);
-    new Set([...Object.keys(a), ...Object.keys(c)]).forEach(k => { const diff = (c[k] || 0) - (a[k] || 0); if (diff) ops.push(D.prepare('UPDATE product_sizes SET stock = stock - ? WHERE id = ?' + NOT_MTO).bind(diff, int(k))); });
+    new Set([...Object.keys(a), ...Object.keys(c)]).forEach(k => { const diff = (c[k] || 0) - (a[k] || 0); if (diff) ops.push(D.prepare('UPDATE product_sizes SET stock = stock - ? WHERE id = ?').bind(diff, int(k))); });
   }
   const subtotal = newItems.reduce((t, l) => t + l.price * l.qty, 0);
   const delivery = b.delivery == null ? o.delivery : Math.max(0, int(b.delivery));
@@ -3419,9 +3282,16 @@ async function editOrder(req, env, id, user) {
   const phone = b.phone == null ? o.phone : str(b.phone, 20).replace(/[\s-]/g, '');
   if (phone && !/^(?:\+?88)?01[3-9]\d{8}$/.test(phone)) return bad('Mobile number looks wrong.');
   const created = /^\d{4}-\d{2}-\d{2}$/.test(b.day || '') && b.day !== o.created_at.slice(0, 10) ? b.day + o.created_at.slice(10) : o.created_at;
-  ops.push(D.prepare(`UPDATE orders SET name=?, phone=?, address=?, area=?, note=?, items=?, subtotal=?, delivery=?, discount=?, total=?, channel=?, sold_by=?, created_at=? WHERE id=?`)
+  const cleanCode = v => str(v, 30).trim();
+  const okCode = v => v === '' || /^[A-Za-z0-9][A-Za-z0-9\-]{3,29}$/.test(v);
+  const editTracking = b.tracking_code != null ? cleanCode(b.tracking_code) : o.tracking_code || '';
+  let editConsignment = b.consignment != null ? cleanCode(b.consignment) : o.consignment || '';
+  if (!okCode(editTracking) || !okCode(editConsignment)) return bad('Tracking / consignment number looks wrong. Use letters, digits and hyphens only.');
+  if (editTracking && !editConsignment && /^\d+$/.test(editTracking)) editConsignment = editTracking;
+  if (!editTracking && b.tracking_code != null && b.consignment == null) editConsignment = '';
+  ops.push(D.prepare(`UPDATE orders SET name=?, phone=?, address=?, area=?, note=?, items=?, subtotal=?, delivery=?, discount=?, total=?, channel=?, sold_by=?, created_at=?, tracking_code=?, consignment=? WHERE id=?`)
     .bind(str(b.name ?? o.name, 100), phone, str(b.address ?? o.address, 500), b.area === 'outside' ? 'outside' : b.area === 'inside' ? 'inside' : o.area, str(b.note ?? o.note, 500),
-      JSON.stringify(newItems), subtotal, delivery, discount, total, CHANNELS[b.channel] ? b.channel : (o.channel || 'website'), str(b.sold_by ?? o.sold_by, 60), created, id));
+      JSON.stringify(newItems), subtotal, delivery, discount, total, CHANNELS[b.channel] ? b.channel : (o.channel || 'website'), str(b.sold_by ?? o.sold_by, 60), created, editTracking, editConsignment, id));
   // হাতে হাতে বিক্রিতে "আসলে কত টাকা পেয়েছি" বদলানো: কমালে টাকার এন্ট্রি কমে/মুছে যায় (বাকি দেখায়), বাড়ালে নতুন জমা হয়
   let paidNote = '';
   if (b.paid_amount != null && b.paid_amount !== '' && (o.delivery_mode === 'handover' || o.channel !== 'website')) {
@@ -3519,32 +3389,27 @@ async function dashExtras(env) {
   const pm = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
   const pmSame = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, Math.min(dom, new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)).getUTCDate()))).toISOString().slice(0, 10);
   const daysInMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
-  const [goals, todayCh, monthNow, monthPrev, due, topC, codPending, fu] = await Promise.all([
+  const [goals, todayCh, monthNow, monthPrev, due, topC, fu] = await Promise.all([
     getGoals(env),
     D.prepare(`SELECT COALESCE(channel, 'website') AS ch, COUNT(*) AS n, COALESCE(SUM(total), 0) AS v FROM orders WHERE status != 'cancelled' AND ${BD} = ? GROUP BY ch`).bind(today).all(),
     D.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(total), 0) AS v FROM orders WHERE status != 'cancelled' AND ${BD} BETWEEN ? AND ?`).bind(m0, today).first(),
     D.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(total), 0) AS v FROM orders WHERE status != 'cancelled' AND ${BD} BETWEEN ? AND ?`).bind(pm, pmSame).first(),
     D.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(total - paid_amount), 0) AS v FROM orders WHERE delivery_mode = 'handover' AND status != 'cancelled' AND total > paid_amount").first(),
     D.prepare(`SELECT substr(phone, -11) AS phone, MAX(name) AS name, COUNT(*) AS n, SUM(total) AS v FROM orders WHERE status != 'cancelled' AND phone != '' AND ${BD} BETWEEN ? AND ? GROUP BY substr(phone, -11) ORDER BY v DESC LIMIT 5`).bind(m0, today).all(),
-    // Courier orders not delivered yet: the courier collects this COD from the customer.
-    D.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(total - CASE WHEN COALESCE(channel, 'website') != 'website' THEN COALESCE(paid_amount, 0) ELSE 0 END), 0) AS v FROM orders
-      WHERE COALESCE(delivery_mode, 'courier') != 'handover' AND status NOT IN ('delivered', 'cancelled') AND COALESCE(paid, 0) = 0
-      AND (payment = 'cod' OR COALESCE(channel, 'website') != 'website')
-      AND total > CASE WHEN COALESCE(channel, 'website') != 'website' THEN COALESCE(paid_amount, 0) ELSE 0 END`).first(),
     D.prepare("SELECT n.phone, n.follow_up, n.follow_note, (SELECT MAX(name) FROM orders WHERE substr(phone, -11) = n.phone) AS name FROM customer_notes n WHERE n.follow_up != '' AND n.follow_up <= ? ORDER BY n.follow_up LIMIT 20").bind(today).all()
   ]);
   const pctChange = (a, b) => b ? Math.round((a - b) / b * 100) : null;
   const fin = await getFinance(env);
   const cRows = (await D.prepare(`SELECT area, delivery, delivery_mode, via_courier, courier_cost, status FROM orders WHERE (delivery_mode != 'handover' OR via_courier = 1) AND (status IN ('shipped', 'delivered') OR (status = 'cancelled' AND cancel_type = 'returned')) AND ${BD} BETWEEN ? AND ?`).bind(m0, today).all()).results;
   const courier = cRows.reduce((t, o) => { const c = courierCostOf(o, fin), ch = o.status === 'cancelled' ? 0 : o.delivery; t.cost += c; t.charged += ch; t.shopPaid += Math.max(0, c - ch); if (o.status !== 'cancelled' && !o.delivery) t.free++; return t; }, { cost: 0, charged: 0, shopPaid: 0, free: 0, n: cRows.length });
-  const sv = await D.prepare('SELECT COALESCE(SUM(s.stock * COALESCE(p.cost, 0)), 0) AS v, COALESCE(SUM(s.stock * p.price), 0) AS retail, COALESCE(SUM(s.stock), 0) AS pcs FROM product_sizes s JOIN products p ON p.id = s.product_id AND COALESCE(p.made_to_order, 0) = 0 WHERE p.active = 1 AND s.stock > 0').first();
+  const sv = await D.prepare('SELECT COALESCE(SUM(s.stock * COALESCE(p.cost, 0)), 0) AS v, COALESCE(SUM(s.stock * p.price), 0) AS retail, COALESCE(SUM(s.stock), 0) AS pcs FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 AND s.stock > 0').first();
   const fv = await D.prepare('SELECT COALESCE(SUM(stock * COALESCE(cost_per_gaj, 0)), 0) AS v, COALESCE(SUM(stock), 0) AS gaj FROM fabrics WHERE stock IS NOT NULL').first();
   const chMonth = (await D.prepare(`SELECT COALESCE(channel, 'website') AS ch, COUNT(*) AS n, COALESCE(SUM(total), 0) AS v FROM orders WHERE status != 'cancelled' AND ${BD} BETWEEN ? AND ? GROUP BY ch ORDER BY v DESC`).bind(m0, today).all()).results;
   return {
     goal: { target: goals.month_target || 0, sold: monthNow.v, daysLeft: daysInMonth - dom, perDay: goals.month_target > monthNow.v ? Math.ceil((goals.month_target - monthNow.v) / Math.max(1, daysInMonth - dom + 1)) : 0 },
     todayChannels: todayCh.results.map(r => ({ ...r, label: CHANNELS[r.ch] || r.ch })),
     mom: { orders: monthNow.n, revenue: monthNow.v, prevOrders: monthPrev.n, prevRevenue: monthPrev.v, ordersPct: pctChange(monthNow.n, monthPrev.n), revenuePct: pctChange(monthNow.v, monthPrev.v) },
-    dueTotal: { n: due.n, v: due.v }, codPending: { n: codPending.n, v: codPending.v }, topCustomers: topC.results, followUps: fu.results,
+    dueTotal: { n: due.n, v: due.v }, topCustomers: topC.results, followUps: fu.results,
     courierMonth: courier, stockValue: { goods: Math.round(sv.v), retail: Math.round(sv.retail), pcs: sv.pcs, fabric: Math.round(fv.v), gaj: fv.gaj },
     channelsMonth: chMonth.map(r => ({ ...r, label: CHANNELS[r.ch] || r.ch }))
   };
@@ -3567,7 +3432,7 @@ async function dailySummary(env, manual) {
     D.prepare("SELECT COUNT(*) AS n FROM orders WHERE status = 'confirmed'").first(),
     D.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(total - paid_amount), 0) AS v FROM orders WHERE delivery_mode = 'handover' AND status != 'cancelled' AND total > paid_amount").first(),
     D.prepare("SELECT n.phone, n.follow_note, (SELECT MAX(name) FROM orders WHERE substr(phone, -11) = n.phone) AS name FROM customer_notes n WHERE n.follow_up != '' AND n.follow_up <= ? ORDER BY n.follow_up LIMIT 8").bind(tomorrow).all(),
-    D.prepare('SELECT COUNT(*) AS n FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 AND COALESCE(p.made_to_order, 0) = 0 AND s.stock <= 2').first(),
+    D.prepare('SELECT COUNT(*) AS n FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 AND s.stock <= 2').first(),
     D.prepare('SELECT COUNT(*) AS n FROM chats WHERE admin_unread > 0').first(),
     D.prepare(`SELECT COUNT(*) AS n FROM orders WHERE status = 'cancelled' AND ${BD} = ?`).bind(today).first()
   ]);
@@ -3606,7 +3471,7 @@ async function courierReport(env, url) {
   const to = ok(url.searchParams.get('to')) ? url.searchParams.get('to') : today;
   const from = ok(url.searchParams.get('from')) ? url.searchParams.get('from') : to.slice(0, 8) + '01';
   const [rows, fin, recorded] = await Promise.all([
-    D.prepare(`SELECT id, order_no, ${BD} AS day, name, phone, area, status, cancel_type, delivery, total, coupon, discount, courier_cost, delivery_mode, via_courier, consignment, COALESCE(channel, 'website') AS channel
+    D.prepare(`SELECT id, order_no, ${BD} AS day, name, phone, area, status, cancel_type, delivery, total, coupon, discount, courier_cost, delivery_mode, via_courier, consignment, tracking_code, courier_status, courier_cod_status, courier_status_checked_at, courier_last_update, COALESCE(channel, 'website') AS channel
       FROM orders WHERE (delivery_mode != 'handover' OR via_courier = 1) AND (status IN ('shipped', 'delivered') OR (status = 'cancelled' AND cancel_type = 'returned')) AND ${BD} BETWEEN ? AND ? ORDER BY id DESC LIMIT 5000`).bind(from, to).all(),
     getFinance(env),
     D.prepare(`SELECT COALESCE(SUM(e.amount), 0) AS v FROM acc_entries e JOIN acc_categories c ON c.id = e.category_id WHERE c.kind = 'courier' AND e.day BETWEEN ? AND ?`).bind(from, to).first()
@@ -3637,7 +3502,7 @@ async function stockCounts(env) {
   const D = env.DB;
   const [list, goods, fabric] = await Promise.all([
     D.prepare('SELECT * FROM stock_counts ORDER BY day DESC, id DESC LIMIT 60').all(),
-    D.prepare('SELECT COALESCE(SUM(s.stock * p.cost), 0) AS v, SUM(CASE WHEN p.cost IS NULL AND s.stock > 0 THEN 1 ELSE 0 END) AS missing FROM product_sizes s JOIN products p ON p.id = s.product_id AND COALESCE(p.made_to_order, 0) = 0 WHERE p.active = 1 AND s.stock > 0').first(),
+    D.prepare('SELECT COALESCE(SUM(s.stock * p.cost), 0) AS v, SUM(CASE WHEN p.cost IS NULL AND s.stock > 0 THEN 1 ELSE 0 END) AS missing FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 AND s.stock > 0').first(),
     D.prepare('SELECT COALESCE(SUM(stock * cost_per_gaj), 0) AS v, SUM(CASE WHEN cost_per_gaj IS NULL AND stock > 0 THEN 1 ELSE 0 END) AS missing FROM fabrics WHERE stock IS NOT NULL').first()
   ]);
   return json({ list: list.results.map(c => ({ ...c, total: c.fabric + c.goods + c.other })), suggest: { goods: Math.round(goods.v), goodsMissing: goods.missing || 0, fabric: Math.round(fabric.v), fabricMissing: fabric.missing || 0 }, settings: await accSettings(env) });
@@ -3730,126 +3595,6 @@ function ckExpected(o) {
   let v = manual ? o.paid_amount || 0 : 0;
   if (o.status === 'delivered' && o.delivery_mode !== 'handover') v += Math.max(0, o.total - (manual ? o.paid_amount || 0 : 0));
   return v;
-}
-
-// ---------- Investments audit: investor money, pools, lots, payouts ----------
-async function invAudit(env, add, entries, products, today) {
-  const D = env.DB;
-  const data = await investmentData(env);
-  if (!data.investments.length && !data.pools.length) return;
-  const tk = n => 'BDT ' + Math.round(Number(n || 0)).toLocaleString('en-IN');
-  const days = d => d ? Math.round((Date.parse(today) - Date.parse(d)) / 864e5) : 0;
-  const byId = Object.fromEntries(entries.map(e => [e.id, e]));
-  const invEntries = entries.filter(e => e.source === 'investment');
-  const known = new Set(products.map(p => String(p.code || '').toUpperCase()));
-  const refs = new Set();
-  const P = { page: 'investments' };
-
-  // 1. Investor capital vs what was put into pools
-  for (const inv of data.investments) {
-    const sm = inv.summary;
-    if (sm.unallocatedCapital < 0) add('error', 'investments', `${inv.investor_name}: ${tk(-sm.unallocatedCapital)} more in pools than capital`,
-      `Capital ${tk(inv.capital)}, but pools hold ${tk(sm.contributedToPools)}.`, 'Investments › Edit investor: fix capital, or fix the pool contribution.', P);
-    else if (sm.unallocatedCapital > 0 && inv.status === 'active') add('info', 'investments', `${inv.investor_name}: ${tk(sm.unallocatedCapital)} not in any pool yet`,
-      'This money earns no profit and bears no loss until it is put into a pool.', 'Investments › Edit pool › add a contribution for this investor.', P);
-    if (sm.overpaid > 0) add('error', 'investments', `${inv.investor_name}: paid ${tk(sm.overpaid)} more than profit earned`,
-      `Profit share ${tk(sm.profitShare)}, payouts ${tk(sm.paidOut)}.`, 'Check the payouts in the investor statement. If it was a return of capital, write it in the note.', { page: 'investments/investor/' + inv.id });
-  }
-
-  for (const pool of data.pools) {
-    const sm = pool.summary, open = pool.status !== 'closed';
-    const investors = pool.contributions.filter(c => c.source_type === 'investor');
-    // 2. Contributions and their Cash book entries
-    for (const c of pool.contributions) {
-      const ref = 'INV-CONTRIB-' + c.id; refs.add(ref);
-      if (c.source_type === 'investor') {
-        const inv = data.investments.find(i => i.id === c.investment_id);
-        if (inv && c.contribution_date && inv.start_date && c.contribution_date < inv.start_date)
-          add('warn', 'investments', `${pool.name}: ${c.contributor_name} money dated before the investor start date`,
-            `Contribution ${c.contribution_date}, investor from ${inv.start_date}. The earlier date shares profit from earlier sales.`, 'Fix the contribution date or the investor start date.', P);
-        if (!c.acc_entry_id || !Number(c.post_to_account)) add('warn', 'investments', `${pool.name}: ${c.contributor_name} ${tk(c.amount)} not in the Cash book`,
-          'The investor money is in the pool but not in any account, so Money in hand is lower than real.', 'Investments › Edit pool › tick "Post to account/Cash book" for this contribution › Save.', P);
-      }
-      if (c.acc_entry_id && Number(c.post_to_account)) {
-        const e = byId[c.acc_entry_id];
-        if (!e) add('error', 'investments', `${pool.name}: Cash book entry for ${c.contributor_name} is missing`,
-          `The pool says ${tk(c.amount)} was posted (TX-${c.acc_entry_id}), but that entry no longer exists.`, 'Investments › Edit pool › Save once. It posts the entry again.', P);
-        else if (e.amount !== c.amount || e.type !== 'in') add('error', 'investments', `${pool.name}: ${c.contributor_name} amount differs from the Cash book`,
-          `Pool ${tk(c.amount)}, Cash book TX-${e.id} ${tk(e.amount)}.`, 'Investments › Edit pool › Save once. It updates the same entry.', { ...P, entries: [e.id] });
-      }
-    }
-    // 3. Investor terms
-    const poolPct = investors.filter(c => c.profit_basis === 'pool').reduce((t, c) => t + (c.profit_pct || 0), 0);
-    if (poolPct > 100) add('error', 'investments', `${pool.name}: investors get ${poolPct}% of pool profit`,
-      'Profit shares of the whole pool add up to more than 100%. Al Hadaf would pay from its own money.', 'Investments › Edit investor: fix the profit %.', P);
-    for (const c of investors) if (c.profit_basis === 'pool' && (c.profit_pct || 0) > c.funding_pct)
-      add('info', 'investments', `${pool.name}: ${c.contributor_name} profit ${c.profit_pct}% is more than the money share ${c.funding_pct}%`,
-        'Allowed by agreement in most views, but some scholars say a partner who does not work should not get more profit % than his money %.', 'Check the agreement with your alem.', P);
-    if (!open) continue;
-    // 4. Lots
-    if (!pool.lots.length && sm.totalFunding > 0 && days(pool.created_at && pool.created_at.slice(0, 10)) >= 3)
-      add('warn', 'investments', `${pool.name}: no lot yet`, `${tk(sm.totalFunding)} in the pool, but no goods (lot) entered. Pool profit stays 0 and investor profit cannot be worked out.`,
-        'Open the pool › + Lot › Low / Middle / High range with codes, number of jubbas and cost per jubba.', { page: 'investments/pool/' + pool.id });
-    if (sm.spentOnGoods > sm.totalFunding) add('error', 'investments', `${pool.name}: goods cost ${tk(sm.spentOnGoods)} is more than pool money ${tk(sm.totalFunding)}`,
-      'Lots cost more than the money in the pool.', 'Fix lot quantity/cost, or add money to the pool.', { page: 'investments/pool/' + pool.id });
-    for (const l of pool.lots) {
-      if (l.lot_type === 'range') {
-        const codes = invLotCodes(l.codes);
-        const missing = codes.filter(c => !known.has(c));
-        if (missing.length && days(l.purchase_date) >= 7) add('warn', 'investments', `${pool.name} › ${l.product_code}: ${missing.join(', ')} not in Products`,
-          'Orders can only come for codes that exist as products. A typo here means sales of the real code are not counted in the pool.', 'Make the product with this code, or fix the code in the lot.', { page: 'investments/pool/' + pool.id });
-        for (const other of data.pools) for (const ol of other.lots) {
-          if (other.id === pool.id || ol.lot_type !== 'range' || other.status === 'closed') continue;
-          const both = codes.filter(c => invLotCodes(ol.codes).includes(c));
-          if (both.length && pool.id < other.id) add('info', 'investments', `${both.join(', ')} is in two pools`,
-            `${pool.name} › ${l.product_code} and ${other.name} › ${ol.product_code}. Orders go to the older lot first, then the next.`, 'Fine if planned. Otherwise use new codes for the new pool.', P);
-        }
-      }
-      if (l.remaining_qty === 0 && l.allocated_qty > 0) add('info', 'investments', `${pool.name} › ${l.product_code}: all ${l.qty} jubbas used`,
-        'New orders for these codes are no longer counted in this pool.', 'If more jubbas were made from pool money, edit the lot quantity.', { page: 'investments/pool/' + pool.id });
-    }
-    // 5. Direct pool expenses
-    for (const e of pool.expenses) {
-      refs.add('INV-EXPENSE-' + e.id);
-      if (e.acc_entry_id && Number(e.post_to_account) && !byId[e.acc_entry_id]) add('error', 'investments', `${pool.name}: Cash book entry for expense ${tk(e.amount)} is missing`,
-        `${e.category} on ${e.day}.`, 'Open the pool › Edit the expense › Save once.', { page: 'investments/pool/' + pool.id });
-    }
-    // 6. Settlement reminder
-    const lastDay = sm.lastSettlementDate || (pool.contributions.map(c => c.contribution_date).sort()[0] || '');
-    if (sm.unsettledNet !== 0 && days(lastDay) > 35) add('info', 'investments', `${pool.name}: ${tk(sm.unsettledNet)} profit/loss not settled`,
-      `Last settled ${sm.lastSettlementDate || 'never'}. Settling locks the period so the same profit is not shared twice.`, 'Open the pool › Settle period (month end).', { page: 'investments/pool/' + pool.id });
-  }
-  // 7. Payout entries
-  for (const inv of data.investments) for (const pay of inv.payouts) {
-    refs.add('INV-PAYOUT-' + pay.id);
-    if (pay.acc_entry_id && Number(pay.post_to_account) && !byId[pay.acc_entry_id]) add('error', 'investments', `${inv.investor_name}: Cash book entry for payout ${tk(pay.amount)} is missing`,
-      `Payout on ${pay.day}.`, 'Open the investor statement › Edit the payout › Save once.', { page: 'investments/investor/' + inv.id });
-  }
-  // 8. Investment entries in the Cash book with no record behind them
-  const orphans = invEntries.filter(e => !refs.has(e.ref));
-  if (orphans.length) add('error', 'investments', `${orphans.length} investment entr${orphans.length > 1 ? 'ies' : 'y'} in the Cash book with no investment record`,
-    `${tk(orphans.reduce((t, e) => t + e.amount, 0))}. The contribution, expense or payout behind it was removed, so account balances are off.`,
-    'Open each TX and delete it, or enter the investment record again.', { entries: orphans.map(e => e.id) });
-  // 9. Orders that should be in a pool but are not (allocation out of date)
-  const lotsOpen = data.pools.filter(p => p.status !== 'closed').flatMap(p => p.lots.map(l => ({ ...l, pool: p.name })));
-  if (lotsOpen.length) {
-    const from = lotsOpen.map(l => l.purchase_date).sort()[0];
-    const allocated = await D.prepare("SELECT DISTINCT order_id FROM lot_allocations").all();
-    const has = new Set(allocated.results.map(r => r.order_id));
-    const orders = (await D.prepare(`SELECT id, order_no, items, date(created_at, '+6 hours') AS day FROM orders
-      WHERE status != 'cancelled' AND date(created_at, '+6 hours') >= ?`).bind(from).all()).results;
-    const missed = [];
-    for (const o of orders) {
-      if (has.has(o.id)) continue;
-      let lines = []; try { lines = JSON.parse(o.items || '[]'); } catch (e) { /* skip */ }
-      const hit = lines.some(line => !line.custom && lotsOpen.some(l => l.remaining_qty > 0 && l.purchase_date <= o.day &&
-        (l.lot_type === 'range' ? invLotCodes(l.codes).includes(String(line.code || '').toUpperCase()) : l.size_id === int(line.sizeId))));
-      if (hit) missed.push(o.order_no);
-    }
-    if (missed.length) add('warn', 'investments', `${missed.length} order${missed.length > 1 ? 's' : ''} not counted in the pool yet`,
-      `${missed.slice(0, 10).join(', ')}${missed.length > 10 ? '…' : ''}. These are pool codes sold after the lot date, but the pool does not count them.`,
-      'Press Sync allocations (or the button here).', { ...P, fixKey: 'inv-sync', fixLabel: 'Sync allocations' });
-  }
 }
 
 async function runCheckup(env) {
@@ -4013,9 +3758,6 @@ async function runCheckup(env) {
   for (const o of orders) if (o.status === 'shipped' && (Date.parse(today) - Date.parse(o.day)) / 864e5 > 14) add('info', 'orders', `${o.order_no}: shipped ${Math.round((Date.parse(today) - Date.parse(o.day)) / 864e5)} days ago, still not delivered`,
     `${o.name || 'Customer'} · ${tk(o.total)}. Profit (delivered only) and the courier money wait until it is marked Delivered.`, 'Check with the courier. Mark it Delivered, or Cancelled › Returned.', { order: o.order_no });
 
-  try { await invAudit(env, add, entries, prodsR.results, today); }
-  catch (e) { add('warn', 'investments', 'Investment check could not run', String(e && e.message || e).slice(0, 200), 'Open Investments once, then run the audit again.', { page: 'investments' }); }
-
   const order = { error: 0, warn: 1, info: 2 };
   items.sort((a, b) => order[a.level] - order[b.level]);
   const count = { error: items.filter(i => i.level === 'error').length, warn: items.filter(i => i.level === 'warn').length, info: items.filter(i => i.level === 'info').length };
@@ -4025,11 +3767,6 @@ async function runCheckup(env) {
 async function checkupFix(req, env, user) {
   if (!['super', 'admin'].includes(user.role)) return bad('Only an admin can fix things from the audit.', 403);
   const D = env.DB, b = await readJson(req) || {}, key = str(b.key, 80);
-  if (key === 'inv-sync') {
-    const r = await rebuildInvestmentAllocations(env);
-    await audit(env, user, 'EDIT', 'investments', 'sync', `Audit: rebuilt allocations, ${r.allocations} from ${r.orders} orders`);
-    return json({ ok: true, message: `${r.allocations} allocations from ${r.orders} orders` });
-  }
   if (key === 'zero') {
     const r = await D.prepare("DELETE FROM acc_entries WHERE source = 'order' AND amount = 0").run();
     await audit(env, user, 'DELETE', 'acc', 'audit', `Audit: removed ${r.meta.changes} empty BDT 0 entries`);

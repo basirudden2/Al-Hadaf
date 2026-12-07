@@ -22,32 +22,30 @@ Pool net = delivered net revenue (item price − discount/bundle/coupon share + 
 
 Each sale/expense event is attributed only among contributions dated on or before that event, so later money does not share earlier profit. Then the investor's profit % or loss % applies to their attributable part.
 
-**Profit % basis** (per investor): *Whole pool profit* (default for new investors) or *Investor's own share* (older behaviour, kept for existing rows until edited).
-
-Example: investor BDT 150,000 + own capital BDT 250,000 = BDT 400,000 pool (investor 37.5%, own 62.5%).
-- Profit BDT 40,000, basis *whole pool profit*, 25% → investor BDT 10,000, Al Hadaf BDT 30,000.
-- Profit BDT 40,000, basis *investor's own share*, 25% → attributable 15,000 × 25% = BDT 3,750, Al Hadaf the rest.
-- Loss BDT 40,000 (any basis), loss 100% → investor bears BDT 15,000 (100% of his 37.5%), Al Hadaf BDT 25,000. Loss always follows capital (Mudaraba/Musharakah).
-
-**Price-range lots (made-to-order).** Al Hadaf sews jubbas after the order comes, so a pool lot can be a *price range* (Low / Middle / High): range name + list of product codes + number of jubbas + cost per jubba + purchase date. Any size of those codes is allocated FIFO from the lot; there is no stock guard, and lot cost still cannot exceed pool funding. Old-batch codes (goods outside the pool) must not be listed. Codes may be entered before the products exist.
-
-Own capital's share = its funding-% part + whatever the investor terms leave, so all shares add up to pool net.
-
-**New sale: type of sale first.** Sales › New sale starts with four buttons: *Hand cash / shop* (paid now, Delivered), *Courier, cash on delivery* (courier collects; optional advance by bKash), *Courier, paid in advance* (courier collects nothing) and *Customer pays later (baki)*. Each fills the delivery and payment fields, shows the address only for courier, puts in the delivery charge for the area, and a box above Save says in one line where the money goes. A hand sale never carries a delivery charge.
-
-**Order numbers in sequence.** New orders (website and shop sales) are numbered AHO-0001, AHO-0002 … (AHO = order, so they never look like product codes AH-1001 …) so the number shows how many orders there have been. Older orders were renumbered once by date (POST /api/admin/orders/renumber, admin only); the old number is kept in `old_order_no`, and order search, order tracking and bKash payment still accept it.
-
-**Share on Facebook** (Products › open a product › bottom card). Ready-made post text in English or Bangla (name, colour, price, sizes, features, COD, product link, hashtags), *Copy text* and *Open Facebook share* work right away. For one-click posting straight to the Page add two Cloudflare secrets: `FB_PAGE_ID` and `FB_PAGE_TOKEN` (Page access token with pages_manage_posts). Posts go up with up to 4 photos, or as a link post if Facebook refuses the photos; each post is listed under the product and in the Activity log.
-
-**Made to order products.** Tick *Made to order (never sold out)* on a product (on by default for new products). Every size stays available on the website, and website orders, shop sales, edits, cancels and deletes never change its size stock. It is left out of low-stock lists and stock worth.
-
-**Menus** show only categories that have products; an empty category page still opens from a direct link.
-
-**Audit › Investments** checks: investor capital vs pools, investor money not in the Cash book, missing/mismatched linked Cash book entries, investment entries with no record behind them, pools with no lot, goods cost above pool money, range codes not in Products or shared by two pools, used-up lots, unsettled profit older than 35 days, overpaid investors, profit % above 100% of pool, and pool orders not yet allocated (one-click Sync allocations). Accounts › Overview shows investor/shareholder capital apart from joma and investor payouts apart from khoroch; the Dashboard has an Investment card.
+Example: investor BDT 150,000 + own capital BDT 250,000 = BDT 400,000 pool. Investor funding is 37.5%. Pool net profit BDT 40,000 → attributable profit BDT 15,000 → at 25% profit share, investor profit is BDT 3,750. If the attributable part is a loss, the configured loss % (which may be 100%) applies to that attributable loss.
 
 Permissions: Super admin/Admin/Accountant can read and write; View only can read; Order staff has no access. Investment changes are written to the Activity log and included in backup.
 
 Local test (in-memory database only, no live DB/credentials): `node tests/investments.test.mjs`.
+
+---
+
+## Steadfast tracking (manual + booked parcels)
+
+Admin › **Orders** and Admin › **Courier** can now show live Steadfast status.
+
+### How to use
+
+1. **Parcels booked from the admin** ("Send to Steadfast"): the consignment and tracking code are saved automatically, as before. Open the order and press **Check Steadfast status**.
+2. **Parcels booked in the Steadfast app** (e.g. consignment 330053456): open the order in Admin › Orders and use the **Steadfast tracking** form (or Edit order) to paste the consignment ID and/or tracking code, then press **Save tracking**. This only saves the number — it never books a new parcel. A numeric tracking code also fills the consignment ID; an alphanumeric tracking code (e.g. `15BAEB8A`) is looked up by tracking code instead.
+3. Press **Check Steadfast status** on the order or on the Courier page. It calls Steadfast's status API (`status_by_cid` / `status_by_trackingcode`) and shows: live delivery status, derived COD status (delivered = COD collected by Steadfast; cancelled = not collected; earlier = pending; prepaid orders show "Prepaid — no COD"), and the checked time. The status, COD status and checked time are saved on the order. If Steadfast says delivered, a shipped order is marked delivered (same as before).
+4. The **Courier** page shows tracking number, last Steadfast status, COD status and last-checked time per parcel, with a **Check status** button to refresh.
+5. Customers can see the same saved status on the public track page (`/#/track`, order number + mobile number): tracking number, Steadfast status, COD status and last-checked time. The public page never calls Steadfast live and never shows other orders.
+6. If Steadfast is not connected (no `STEADFAST_API_KEY` / `STEADFAST_SECRET_KEY` secrets), checking shows "Steadfast is not set up" instead of a fake status. Saving a tracking number still works.
+
+Saving tracking is audit-logged. Status checks use Steadfast's `delivery_status` only — Steadfast's status endpoint does not return a COD-collected flag or an event timestamp, so COD state is derived from the delivery status and the order's due amount, and "last update" is the time the status was last checked.
+
+Local test (in-memory database only, Steadfast API mocked, no live DB/credentials): `node tests/investments.test.mjs` (includes the Steadfast tracking cases).
 
 ---
 

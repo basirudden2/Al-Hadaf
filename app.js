@@ -68,8 +68,6 @@
   const money = n => (lang === 'bn' ? '৳' : 'BDT ') + Number(n).toLocaleString('en-IN');
   const byId = id => PRODUCTS.find(p => p.id === id);
   const catOf = id => CATEGORIES.find(c => c.id === id);
-  // Menus show only categories that have products (empty ones stay reachable by link).
-  const navCats = () => CATEGORIES.filter(c => c.id === 'all' || !PRODUCTS.length || PRODUCTS.some(p => p.cat === c.id));
   const waLink = text => `https://wa.me/${SHOP.whatsapp}` + (text ? `?text=${encodeURIComponent(text)}` : '');
   const sizeHtml = s => esc(s.label);
   const starsHtml = (n, cls = '') => `<span class="stars ${cls}" role="img" aria-label="${t('stars', n)}">${[1, 2, 3, 4, 5].map(i => `<i class="${n >= i - .25 ? 'on' : n >= i - .75 ? 'half' : ''}"></i>`).join('')}</span>`;
@@ -177,16 +175,22 @@
       </div>
       <div class="pc-info">
         <div class="pc-title"><h3><a href="#/p/${p.id}">${esc(L(p.name))}</a></h3><span class="pc-code">${esc(p.id)}</span></div>
-        <p class="pc-sub">${esc(L(p.color))}</p>
+        ${sib.length > 1 ? `<button class="pc-colors" data-colors aria-expanded="${!!open}">${t('colorsN', sib.length)}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
+          <div class="pc-sw" ${open ? '' : 'hidden'}>${sib.map(x => `<button class="pc-dot" data-swap="${esc(x.id)}" style="--sw:${esc(x.color.hex)}" aria-label="${esc(L(x.color))}" title="${esc(L(x.color))}" aria-current="${x.id === p.id}"></button>`).join('')}<span class="pc-cname">${esc(L(p.color))}</span></div>`
+          : `<p class="pc-sub">${esc(L(p.color))}</p>`}
         <p class="pc-price"><strong>${money(p.price)}</strong>${off ? ` <s>${money(p.compare)}</s> <em>${off}% ${t('off')}</em>` : ''}</p>
         ${p.rating ? `<p class="card-rating">${starsHtml(p.rating.avg, 'sm')}<span>(${p.rating.count})</span></p>` : ''}
       </div>
     </div>`;
   }
   // প্রতিটি ডিজাইনের একটাই কার্ড; স্টকে থাকা রংটা আগে দেখায়
-  // Every colour is its own card (the shop wants all products visible). The product page still shows the other colours.
   function byDesign(list) {
-    return list.slice().sort((a, b) => (stockOf(b) > 0) - (stockOf(a) > 0));
+    const seen = new Map();
+    list.forEach(p => {
+      const cur = seen.get(p.group);
+      if (!cur || (stockOf(cur) === 0 && stockOf(p) > 0)) seen.set(p.group, p);
+    });
+    return [...seen.values()];
   }
 
   // ---------- দ্রুত কার্টে যোগ (সাইজ বেছে) ----------
@@ -240,7 +244,7 @@
     const prices = Object.fromEntries(PRODUCTS.map(p => [p.id, p]));
     const item = (g, k, hidden) => {
       const pid = g.href ? g.href.split('/').pop() : '', p = prices[pid];
-      const inner = `${imgTag(g.src, p ? L(p.name) : (g.caption || 'Al Hadaf thobe'), true, k < 6)}<span class="tg-cap"><b>${esc(p ? L(p.name) : g.caption)}</b>${p ? `<i>${money(p.price)}</i>` : ''}</span>`;
+      const inner = `${imgTag(g.src, '', true, k < 6)}<span class="tg-cap"><b>${esc(p ? L(p.name) : g.caption)}</b>${p ? `<i>${money(p.price)}</i>` : ''}</span>`;
       const tab = hidden ? 'tabindex="-1"' : '';
       return g.href ? `<a class="tg-item" href="${g.href}" ${tab} aria-label="${esc(g.caption)}">${inner}</a>`
         : `<button class="tg-item" data-gal="${k % list.length}" ${tab} aria-label="${esc(g.caption || t('photo'))}">${inner}</button>`;
@@ -254,12 +258,12 @@
 
   // ---------- pages ----------
   function pageHome() {
-    const tiles = navCats().filter(c => c.tile).map(c => {
+    const tiles = CATEGORIES.filter(c => c.tile).map(c => {
       const p = PRODUCTS.find(x => x.cat === c.id);
       return `<a class="tile" href="#/c/${c.id}"><div class="tile-media">${p ? media(p, 0) : ''}</div><span>${esc(L(c.name))}</span></a>`;
     }).join('');
     const newOnes = PRODUCTS.filter(p => p.isNew);
-    const fresh = byDesign(newOnes.length ? newOnes : PRODUCTS).slice(0, 8);
+    const fresh = byDesign(newOnes.length ? newOnes : PRODUCTS).slice(0, 4);
     const combo = PRODUCTS.find(p => p.cat === 'father-son');
     return `
     ${topGallery()}
@@ -721,7 +725,7 @@
         <div class="ghead"><div><h1>${t('galleryTitle')}</h1><p class="muted">${t('galleryIntro')}</p></div><span class="muted">${t('galCount', list.length)}</span></div>
         ${tabs.length > 2 ? `<div class="gtabs" role="tablist">${tabs.map(([k, l, n]) => `<button role="tab" data-gcat="${esc(k)}" aria-selected="${galCat === k}">${esc(l)} <small>${n}</small></button>`).join('')}</div>` : ''}
         ${list.length ? `<div class="ggrid">${list.map((g, i) => `<button class="gtile ${i % 9 === 0 && list.length > 4 ? 'big' : ''}" data-gopen="${g.id}" style="--d:${(i % 8) * 50}ms" aria-label="${esc(g.caption || t('photo') + ' ' + (i + 1))}">
-            ${imgTag(g.src, g.caption || 'Al Hadaf thobe', true, i < 4)}
+            ${imgTag(g.src, g.caption, true, i < 4)}
             ${g.spots.length ? `<span class="gt-shop">${t('shopLook')}</span>` : ''}
             ${g.caption ? `<span class="gt-cap">${esc(g.caption)}</span>` : ''}</button>`).join('')}</div>` : `<p class="muted">${t('galleryEmpty')}</p>`}
       </div>
@@ -816,7 +820,7 @@
       $('#trackOut').innerHTML = `<div class="track-card">
         <div class="track-top"><div><strong>${esc(d.orderNo)}</strong><p class="muted small">${t('trackPlaced')} ${when}</p></div><strong>${money(d.total)}</strong></div>
         ${d.status === 'cancelled' ? `<p class="track-cancel">${S.cancelled}</p>` : `<ol class="track-steps">${flow.map((k, i) => `<li class="${i <= at ? 'done' : ''} ${i === at ? 'now' : ''}">${S[k]}</li>`).join('')}</ol>`}
-        ${d.tracking ? `<p class="small"><a class="link" href="https://steadfast.com.bd/t/${encodeURIComponent(d.tracking)}" target="_blank" rel="noopener">Steadfast: ${esc(d.tracking)}</a></p>` : ''}
+        ${d.tracking ? `<p class="small"><a class="link" href="https://steadfast.com.bd/t/${encodeURIComponent(d.tracking)}" target="_blank" rel="noopener">Steadfast: ${esc(d.tracking)}</a>${d.courierStatus ? ` · ${esc(d.courierStatus.replace(/_/g, ' '))}` : ''}</p>${d.codStatus ? `<p class="small muted">${esc(d.codStatus)}</p>` : ''}${d.checkedAt ? `<p class="small muted">Last checked ${esc(d.checkedAt)}</p>` : ''}` : ''}
         <ul class="track-items">${d.items.map(l => `<li>${esc(l.custom ? t('customItem') : l.name)}, ${esc(l.color)}, ${esc(l.custom && l.size === 'Made to measure' ? t('madeToMeasure') : l.size)} × ${l.qty}</li>`).join('')}</ul>
       </div>`;
     });
@@ -1466,7 +1470,7 @@
   // ---------- chrome: nav, menu, footer ----------
   const extraLinks = () => [CUSTOM ? ['custom', t('customNav')] : null, allGallery().length ? ['gallery', t('galleryNav')] : null].filter(Boolean);
   function renderNav(active) {
-    $('#catNav').innerHTML = `<div class="wrap cat-nav-row">${navCats().map(c =>
+    $('#catNav').innerHTML = `<div class="wrap cat-nav-row">${CATEGORIES.map(c =>
       `<a href="#/c/${c.id}" ${c.id === active ? 'aria-current="page"' : ''}>${esc(L(c.name))}</a>`).join('')}${extraLinks().map(([k, l], i) =>
       `<a href="#/${k}" class="${i === 0 ? 'nav-gap' : ''}" ${k === active ? 'aria-current="page"' : ''}>${esc(l)}</a>`).join('')}</div>`;
   }
@@ -1499,7 +1503,7 @@
   function renderMenu() {
     $('#menuBody').innerHTML = `
       <div class="side-head"><span>${t('menu')}</span><button class="icon-btn" data-close aria-label="${t('close')}">×</button></div>
-      <nav class="menu-list">${navCats().map(c => `<a href="#/c/${c.id}" data-close>${esc(L(c.name))}</a>`).join('')}${extraLinks().map(([k, l]) => `<a href="#/${k}" data-close>${esc(l)}</a>`).join('')}</nav>
+      <nav class="menu-list">${CATEGORIES.map(c => `<a href="#/c/${c.id}" data-close>${esc(L(c.name))}</a>`).join('')}${extraLinks().map(([k, l]) => `<a href="#/${k}" data-close>${esc(l)}</a>`).join('')}</nav>
       <nav class="menu-list small">${FEATURES.otp ? `<a href="#/account" data-close>${t('account')}</a>` : ''}<a href="#/wishlist" data-close>${t('wishlist')}</a><a href="#/track" data-close>${t('trackNav')}</a>${['size-guide', 'exchange', 'contact'].map(s => `<a href="#/page/${s}" data-close>${STR[lang].pages[s]}</a>`).join('')}</nav>
       <button class="menu-install" data-install hidden>${t('installApp')}</button>
       ${socialRow('menu-socials')}

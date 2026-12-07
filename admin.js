@@ -26,10 +26,6 @@
   let orderChannel = '', orderDue = false;
   const CH = { website: 'Website', shop: 'Shop', facebook: 'Facebook', whatsapp: 'WhatsApp', phone: 'Phone', other: 'Other' };
   const dueOf = o => o.delivery_mode === 'handover' && o.status !== 'cancelled' ? Math.max(0, o.total - (o.paid_amount || 0)) : 0;
-  // Courier order not delivered yet: the courier collects this from the customer (COD).
-  const codOf = o => (o.delivery_mode || 'courier') !== 'handover' && !['delivered', 'cancelled'].includes(o.status) && !o.paid
-    && (o.payment === 'cod' || (o.channel || 'website') !== 'website')
-    ? Math.max(0, o.total - ((o.channel || 'website') !== 'website' ? (o.paid_amount || 0) : 0)) : 0;
   let categories = [], products = [], orderFilter = '', orderQuery = '', orderFrom = '', orderTo = '', orderCustom = false, lastOrders = [];
   let viewTimer = null;
   let integ = { steadfast: false, sms: false, bkash: false, bdcourier: false };
@@ -212,43 +208,6 @@
       dlg.showModal();
     });
   }
-  function invTerms(x) {
-    const basis = (x.profit_basis || 'own') === 'pool' ? 'of whole pool profit' : 'of own share';
-    return `Profit ${x.profit_pct}% <span class="muted small">(${basis})</span><br>Loss ${x.loss_pct}% <span class="muted small">(of own money share)</span>`;
-  }
-  // "Hisab kivabe hoy": example with the real active pool (first one), 40,000 profit and loss.
-  function invExample(d) {
-    const pool = d.pools.find(p => p.status !== 'closed' && p.contributions.length);
-    const pct = n => Math.round(n * 100) / 100;
-    let parts, total, title;
-    if (pool) {
-      total = pool.summary.totalFunding;
-      parts = pool.contributions.map(c => ({ name: c.source_type === 'investor' ? c.contributor_name : 'Al Hadaf', own: c.source_type !== 'investor',
-        amount: c.amount, fp: c.funding_pct, profit_pct: c.profit_pct, loss_pct: c.loss_pct, basis: c.profit_basis || 'own' }));
-      title = `<b>${esc(pool.name)}:</b> `;
-    } else {
-      total = 400000; title = '<b>Udahoron:</b> ';
-      parts = [{ name: 'Investor', amount: 150000, fp: 37.5, profit_pct: 25, loss_pct: 100, basis: 'pool' }, { name: 'Al Hadaf', own: true, amount: 250000, fp: 62.5 }];
-    }
-    // merge own rows into one Al Hadaf column
-    const inv = parts.filter(x => !x.own), own = parts.filter(x => x.own);
-    const ownAmt = own.reduce((t, x) => t + x.amount, 0), ownFp = pct(own.reduce((t, x) => t + x.fp, 0));
-    const N = 40000;
-    const profitOf = x => Math.round(x.basis === 'pool' ? N * x.profit_pct / 100 : N * x.fp / 100 * x.profit_pct / 100);
-    const lossOf = x => Math.round(N * x.fp / 100 * x.loss_pct / 100);
-    const invProfit = inv.map(profitOf), invLoss = inv.map(lossOf);
-    const ownProfit = N - invProfit.reduce((t, v) => t + v, 0), ownLoss = N - invLoss.reduce((t, v) => t + v, 0);
-    const head = inv.map(x => `<th class="r">${esc(x.name)}</th>`).join('') + '<th class="r">Al Hadaf</th>';
-    const termTxt = inv.map(x => x.basis === 'pool' ? `${esc(x.name)} ${x.profit_pct}% of whole pool profit` : `${esc(x.name)} ${x.profit_pct}% of own share`).join(', ');
-    const lossTxt = inv.map(x => `${esc(x.name)} ${x.fp}%${x.loss_pct !== 100 ? ` × ${x.loss_pct}%` : ''}`).join(', ') + `, Al Hadaf ${ownFp}%`;
-    return `<p>${title}${inv.map(x => `${esc(x.name)} ${money(x.amount)} (${x.fp}%)`).join(' + ')} + Al Hadaf own ${money(ownAmt)} (${ownFp}%) = pool ${money(total)}.
-        Example below: the pool makes ${money(N)} profit or loss.</p>
-      <div class="tbl-scroll"><table class="tbl"><thead><tr><th></th><th class="r">Pool</th>${head}</tr></thead><tbody>
-        <tr><td><b>If profit</b><br><span class="muted small">Agreement: ${termTxt}, the rest to Al Hadaf</span></td><td class="r">${money(N)}</td>${invProfit.map(v => `<td class="r"><b>${money(v)}</b></td>`).join('')}<td class="r"><b>${money(ownProfit)}</b></td></tr>
-        <tr><td><b>If loss</b><br><span class="muted small">By money share: ${lossTxt}</span></td><td class="r">−${money(N)}</td>${invLoss.map(v => `<td class="r"><b>−${money(v)}</b></td>`).join('')}<td class="r"><b>−${money(ownLoss)}</b></td></tr>
-        <tr><td><b>If all money is lost</b><br><span class="muted small">Maximum loss: each up to their own money</span></td><td class="r">−${money(total)}</td>${inv.map(x => `<td class="r">−${money(Math.round(x.amount * (x.loss_pct ?? 100) / 100))}</td>`).join('')}<td class="r">−${money(total - inv.reduce((t, x) => t + Math.round(x.amount * (x.loss_pct ?? 100) / 100), 0))}</td></tr>
-      </tbody></table></div>`;
-  }
   async function viewInvestments() {
     const seg = location.hash.slice(1).split('/');
     if (seg[1] === 'pool' && seg[2]) return viewInvestmentPool(Number(seg[2]));
@@ -256,18 +215,20 @@
     const d = await api('investments');
     const write = canWrite('investments');
     $('#main').innerHTML = `<div class="vroot">
-      <div class="page-head"><div><h1>Investments</h1><p class="muted">Investor and Al Hadaf money together in one pool. Profit is shared by the agreement; loss is shared by each one's money (Mudaraba/Musharakah).</p></div>
+      <div class="page-head"><div><h1>Investments</h1><p class="muted">Pooled purchase batches. Goods are bought from mixed money, so each pool is funded by investor(s) + own capital. Pool profit/loss is first split by funding %, then the investor profit/loss % applies.</p></div>
       <div class="head-tools noprint">${write ? '<button class="btn" id="invSync">Sync allocations</button><button class="btn" id="invNewInvestor">+ Investor</button><button class="btn primary" id="invNewPool">+ Purchase pool</button>' : ''}</div></div>
-      <section class="card"><h2>How the calculation works</h2>
-        ${invExample(d)}
-        <p class="muted small">Shariah rule: the profit % is set by agreement (a % of real profit, never a fixed amount). Loss follows money only: the investor bears the loss on his share; Al Hadaf bears the loss on its own share plus its effort, time and work. Money added later does not share earlier profit or loss.</p>
-        <p class="muted small"><b>Pool profit</b> = delivered sales − goods cost (lot) − courier − COD fee − direct pool expenses. A returned parcel costs courier only. Lots do not change product stock; the oldest lot sells first (FIFO).</p>
-        <p class="muted small"><b>Accounts/Cash book:</b> investor money posts as <b>Investment capital</b> joma (the account balance goes up, but it is not sales or profit). Al Hadaf's own capital is not posted by default (the money is already in the accounts). Payouts post as khoroch. Editing or deleting here also changes the Cash book entry; do not enter the same money again in Accounts.</p></section>
+      <section class="card"><h2>How the pooled calculation works</h2>
+        <p>Example: investor ${money(150000)} + own capital ${money(250000)} = ${money(400000)} pool. Investor funding = 37.5%.
+        If that pool makes ${money(40000)} net profit, investor-attributable profit is ${money(15000)}; at 25% profit share the investor gets <b>${money(3750)}</b>.
+        If the attributable part is a loss, the investor loss % (for example 100%) applies to that attributable loss.
+        Money contributed later does not share profit from before its contribution date.</p>
+        <p class="muted small">${esc(d.formula)} Lots are a sub-ledger only and never change total product stock. FIFO: oldest purchase lot is allocated first.</p>
+        <p class="muted small"><b>Accounts/Cash book:</b> investor contributions post as <b>Investment capital</b> joma by default, so the taka increases the chosen account balance but is not revenue/profit. Own capital does <b>not</b> post by default (already in account / do not post again) — turn it on only if new own money enters. Payouts post as khoroch by default. Editing or deleting here updates/deletes the linked Cash book entry; do not enter the same money again manually in Accounts.</p></section>
       <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Investors</h2></div>
         ${d.investments.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Investor</th><th class="r">Capital</th><th class="r">In pools</th><th class="r">Unallocated</th><th>Terms</th><th class="r">Attributable net</th><th class="r">Profit due</th><th class="r">Loss borne</th><th></th></tr></thead><tbody>
         ${d.investments.map(i => `<tr><td><b>${esc(i.investor_name)}</b><br><span class="muted small">${esc(i.phone || '')} · from ${esc(i.start_date)} ${invStatus(i.status)}</span></td>
           <td class="r">${money(i.capital)}</td><td class="r">${money(i.summary.contributedToPools)}</td><td class="r">${money(i.summary.unallocatedCapital)}</td>
-          <td>${invTerms(i)}</td><td class="r">${invSigned(i.summary.attributableNet)}</td>
+          <td>Profit ${i.profit_pct}%<br>Loss ${i.loss_pct}%</td><td class="r">${invSigned(i.summary.attributableNet)}</td>
           <td class="r"><b>${money(i.summary.profitDue)}</b></td><td class="r">${money(i.summary.lossBorne)}</td>
           <td class="r noprint">${write ? `<button class="btn ghost sm" data-inv-edit="${i.id}">Edit</button> ` : ''}<a class="btn ghost sm" href="#investments/investor/${i.id}">Statement</a></td></tr>`).join('')}</tbody></table></div>`
         : '<p class="empty">No investor yet. Add an investor first, then create a purchase pool.</p>'}</section>
@@ -300,10 +261,7 @@
       <label class="field"><span>Capital (BDT)</span><input name="capital" type="number" min="1" step="1" required value="${inv ? inv.capital : ''}"></label>
       <label class="field"><span>Start date</span><input name="start_date" type="date" required value="${inv ? inv.start_date : invToday()}"></label>
       <label class="field"><span>Profit share %</span><input name="profit_pct" type="number" min="0" max="100" step="0.01" required value="${inv ? inv.profit_pct : 25}"></label>
-      <label class="field"><span>Profit % is of</span><select name="profit_basis">
-        <option value="pool" ${!inv || inv.profit_basis === 'pool' ? 'selected' : ''}>Whole pool profit (25% of 40,000 profit = 10,000)</option>
-        <option value="own" ${inv && (inv.profit_basis || 'own') === 'own' ? 'selected' : ''}>Investor's own share of profit (25% of his 37.5% = 3,750)</option></select></label>
-      <label class="field"><span>Loss share % (of his money share)</span><input name="loss_pct" type="number" min="0" max="100" step="0.01" required value="${inv ? inv.loss_pct : 100}"></label>
+      <label class="field"><span>Loss share %</span><input name="loss_pct" type="number" min="0" max="100" step="0.01" required value="${inv ? inv.loss_pct : 100}"></label>
       <label class="field"><span>Status</span><select name="status">${['active', 'paused', 'closed'].map(s => `<option ${inv && inv.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label></div>
       <label class="field"><span>Note</span><textarea name="note" rows="2">${esc(inv ? inv.note : '')}</textarea></label>
       <div class="row-btns"><button class="btn primary" type="submit">Save investor</button>${inv ? '<button class="btn ghost" type="button" id="invDelInvestor">Delete</button>' : ''}</div></form>`);
@@ -418,16 +376,16 @@
         <h3>Funding attribution</h3><div class="tbl-scroll"><table class="tbl"><thead><tr><th>Contributor</th><th>Date</th><th class="r">Contribution</th><th class="r">Funding %</th><th class="r">Attributable net</th><th>Terms</th><th class="r">Share</th><th class="r">Settled</th><th class="r">Unsettled</th></tr></thead><tbody>
         ${p.contributions.map(c => `<tr><td><b>${esc(c.contributor_name)}</b><br><span class="muted small">${c.source_type === 'own' ? 'Own capital' : 'Investor'} · ${c.days_in_pool} days in pool</span><br>${invPostStatus(c)}</td><td>${esc(c.contribution_date)}</td>
           <td class="r">${money(c.amount)}</td><td class="r">${c.funding_pct}%</td><td class="r">${invSigned(c.attributable_net)}</td>
-          <td>${c.source_type === 'investor' ? invTerms(c) : 'Al Hadaf: rest of profit / loss on own share'}</td>
+          <td>${c.source_type === 'investor' ? `Profit ${c.profit_pct}%<br>Loss ${c.loss_pct}%` : 'Own share'}</td>
           <td class="r"><b>${invSigned(c.share_amount)}</b></td><td class="r">${invSigned(c.settled_share)}</td><td class="r">${invSigned(c.unsettled_share)}</td></tr>`).join('')}
         </tbody></table></div></section>
-      <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Purchase lots (price range / product code)</h2>${write ? '<button class="btn primary sm noprint" id="invAddLot">+ Lot</button>' : ''}</div>
-        <p class="muted small" style="padding:0 18px">Price range lot: an order for any listed code, any size, is taken from the lot. Oldest lot first (FIFO). Lots do not change product stock.</p>
-        ${p.lots.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Lot</th><th>Size</th><th>Purchase</th><th class="r">Qty</th><th class="r">Unit cost</th><th class="r">Total cost</th><th class="r">Delivered</th><th class="r">Pending</th><th class="r">Remaining</th><th></th></tr></thead><tbody>
-        ${p.lots.map(l => `<tr><td><b>${esc(l.product_code)}</b>${l.lot_type === 'range' ? `<br><span class="small">${esc(l.codes || '')}</span>` : ''}<br><span class="muted small">${esc(l.supplier || '')} ${esc(l.note || '')}</span></td><td>${esc(l.size_label)}</td><td>${esc(l.purchase_date)}</td>
+      <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Purchase lots by product code + size</h2>${write ? '<button class="btn primary sm noprint" id="invAddLot">+ Lot</button>' : ''}</div>
+        <p class="muted small" style="padding:0 18px">FIFO allocation. Adding a lot does not change total stock; it only marks part of stock as belonging to this pool.</p>
+        ${p.lots.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Product</th><th>Size</th><th>Purchase</th><th class="r">Qty</th><th class="r">Unit cost</th><th class="r">Total cost</th><th class="r">Delivered</th><th class="r">Pending</th><th class="r">Remaining</th><th></th></tr></thead><tbody>
+        ${p.lots.map(l => `<tr><td><b>${esc(l.product_code)}</b><br><span class="muted small">${esc(l.supplier || '')} ${esc(l.note || '')}</span></td><td>${esc(l.size_label)}</td><td>${esc(l.purchase_date)}</td>
           <td class="r">${l.qty}</td><td class="r">${money(l.unit_cost)}</td><td class="r">${money(l.total_cost)}</td><td class="r">${l.delivered_qty}</td><td class="r">${l.pending_qty}</td><td class="r"><b>${l.remaining_qty}</b></td>
           <td class="r noprint">${write ? `<button class="btn ghost sm" data-lot-edit="${l.id}">Edit</button> <button class="btn ghost sm" data-lot-del="${l.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
-        : '<p class="empty">No lot yet. Press "+ Lot" and add the Low / Middle / High range lots.</p>'}</section>
+        : '<p class="empty">No lot yet. Add product code/size lots bought from this pool.</p>'}</section>
       <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Allocated sales</h2></div>
         ${p.allocations.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Order</th><th>Product/size</th><th class="r">Qty</th><th class="r">Net revenue</th><th class="r">Lot cost</th><th class="r">Courier</th><th class="r">COD fee</th><th class="r">Net</th></tr></thead><tbody>
         ${p.allocations.map(a => `<tr><td><b>${esc(a.order_no)}</b><br><span class="muted small">${esc(a.order_day)} · ${esc(a.current_status || a.order_status)}${a.cancel_type ? ' · ' + esc(a.cancel_type) : ''}</span></td>
@@ -485,57 +443,28 @@
   }
   function invLotForm(pool, lot, productList) {
     const products = (productList || []).filter(p => p.sizes && p.sizes.length);
-    const isRange = lot ? lot.lot_type === 'range' : true;
-    const selectedProduct = lot && !isRange ? products.find(p => p.code === lot.product_code) : products[0];
-    const dlg = invDlg(`<div class="adlg-head"><div><h2>${lot ? 'Edit lot' : 'Add purchase lot'}</h2><p class="muted">A lot does not change product stock. It records which goods were bought with this pool's money.</p></div><button class="btn ghost sm" data-x>Close</button></div>
-      <form id="invLotF">
-      <label class="field"><span>Lot type</span><select name="lot_type" id="invLotType">
-        <option value="range" ${isRange ? 'selected' : ''}>Price range (made to order, any size)</option>
-        <option value="size" ${!isRange ? 'selected' : ''}>Ready stock (one product code + size)</option></select></label>
-      <div id="invLotRange"><div class="g2">
-        <label class="field"><span>Range name</span><input name="lot_name" list="invRangeNames" placeholder="Low range / Middle range / High range" value="${esc(lot && isRange ? lot.product_code : '')}">
-          <datalist id="invRangeNames"><option value="Low range"><option value="Middle range"><option value="High range"></datalist></label>
-        <label class="field"><span>Product codes (separate with commas)</span><input name="codes" id="invLotCodes" placeholder="AH-1101, AH-1102" value="${esc(lot && isRange ? lot.codes || '' : '')}"></label></div>
-        <p class="muted small" id="invLotCodeCheck"></p>
-        <p class="muted small">Each order for these codes, in <b>any size</b>, takes one jubba from this lot (oldest lot first). Do not add old-batch codes (goods outside the pool). You can enter a code before the product exists; it matches once the product is made.</p></div>
-      <div id="invLotSizeBox"><div class="g2">
-        <label class="field"><span>Product code</span><select id="invLotProduct">${products.map(p => `<option value="${p.id}" ${selectedProduct && p.id === selectedProduct.id ? 'selected' : ''}>${esc(p.code)} — ${esc(p.name_en || p.name || '')} ${esc(p.color_en || p.color || '')}</option>`).join('')}</select></label>
-        <label class="field"><span>Size (current stock)</span><select name="size_id" id="invLotSize"></select></label></div>
-        <p class="muted small">Ready-stock lot: quantity cannot be more than current stock + orders since the purchase date.</p></div>
-      <div class="g2">
-      <label class="field"><span id="invQtyLabel">Number of jubbas</span><input name="qty" type="number" min="1" step="1" required value="${lot ? lot.qty : ''}"></label>
-      <label class="field"><span id="invCostLabel">Cost per jubba (BDT)</span><input name="unit_cost" type="number" min="0" step="1" required value="${lot ? lot.unit_cost : ''}"></label>
+    const selectedProduct = lot ? products.find(p => p.code === lot.product_code) : products[0];
+    const dlg = invDlg(`<div class="adlg-head"><div><h2>${lot ? 'Edit lot' : 'Add purchase lot'}</h2><p class="muted">Select the existing product code and size. This does not change total stock.</p></div><button class="btn ghost sm" data-x>Close</button></div>
+      <form id="invLotF"><div class="g2">
+      <label class="field"><span>Product code</span><select id="invLotProduct" required>${products.map(p => `<option value="${p.id}" ${selectedProduct && p.id === selectedProduct.id ? 'selected' : ''}>${esc(p.code)} — ${esc(p.name_en || p.name || '')} ${esc(p.color_en || p.color || '')}</option>`).join('')}</select></label>
+      <label class="field"><span>Size (current stock)</span><select name="size_id" id="invLotSize" required></select></label>
+      <label class="field"><span>Quantity</span><input name="qty" type="number" min="1" step="1" required value="${lot ? lot.qty : ''}"></label>
+      <label class="field"><span>Unit cost (BDT)</span><input name="unit_cost" type="number" min="0" step="1" required value="${lot ? lot.unit_cost : ''}"></label>
       <label class="field"><span>Purchase date</span><input name="purchase_date" type="date" required value="${lot ? lot.purchase_date : invToday()}"></label>
       <label class="field"><span>Supplier</span><input name="supplier" value="${esc(lot ? lot.supplier : '')}"></label></div>
       <label class="field"><span>Note</span><input name="note" value="${esc(lot ? lot.note : '')}"></label>
-      <p class="muted small" id="invLotTotal"></p>
+      <p class="muted small">For opening lots already in stock, quantity is checked against current stock + eligible orders since purchase date, across all pools.</p>
       <button class="btn primary" type="submit">Save lot</button></form>`);
-    const known = new Set(products.map(p => String(p.code).toUpperCase()));
-    const f = $('#invLotF');
-    const drawType = () => {
-      const range = $('#invLotType').value === 'range';
-      $('#invLotRange').hidden = !range; $('#invLotSizeBox').hidden = range;
-      f.lot_name.required = range; f.codes.required = range; f.size_id.required = !range;
-    };
     const drawSizes = () => {
       const prod = products.find(p => p.id === Number($('#invLotProduct').value));
       $('#invLotSize').innerHTML = prod ? prod.sizes.map(z => `<option value="${z.id}" ${lot && z.id === lot.size_id ? 'selected' : ''}>${esc(z.label)} — stock ${z.stock}</option>`).join('') : '';
     };
-    const drawCheck = () => {
-      const codes = [...new Set(f.codes.value.split(/[\s,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean))];
-      const missing = codes.filter(c => !known.has(c));
-      $('#invLotCodeCheck').innerHTML = codes.length ? `${codes.length} code${codes.length > 1 ? 's' : ''}${missing.length ? ` · <b>no product yet:</b> ${esc(missing.join(', '))}` : ' · all products exist'}` : '';
-      const total = (Number(f.qty.value) || 0) * (Number(f.unit_cost.value) || 0);
-      $('#invLotTotal').innerHTML = total ? `Total cost: <b>${money(total)}</b>` : '';
-    };
-    $('#invLotType').onchange = drawType; $('#invLotProduct').onchange = drawSizes;
-    f.codes.oninput = drawCheck; f.qty.oninput = drawCheck; f.unit_cost.oninput = drawCheck;
-    drawType(); drawSizes(); drawCheck();
-    f.onsubmit = async e => {
+    $('#invLotProduct').onchange = drawSizes; drawSizes();
+    $('#invLotF').onsubmit = async e => {
       e.preventDefault();
-      const body = Object.fromEntries(new FormData(e.target).entries());
-      body.qty = Number(body.qty); body.unit_cost = Number(body.unit_cost);
-      if (body.lot_type === 'range') delete body.size_id; else { body.size_id = Number(body.size_id); delete body.lot_name; delete body.codes; }
+      const f = new FormData(e.target);
+      const body = Object.fromEntries(f.entries());
+      body.size_id = Number(body.size_id); body.qty = Number(body.qty); body.unit_cost = Number(body.unit_cost);
       try {
         if (lot) await api(`investments/pools/${pool.id}/lots/${lot.id}`, { method: 'PUT', body });
         else await api(`investments/pools/${pool.id}/lots`, { method: 'POST', body });
@@ -573,7 +502,7 @@
     const i = d.investment, s = i.summary, write = canWrite('investments');
     $('#main').innerHTML = `<div class="vroot">
       <div class="page-head"><div><p><a href="#investments">← Investments</a></p><h1>${esc(i.investor_name)}</h1>
-      <p class="muted">${esc(i.phone || '')} · from ${esc(i.start_date)} · profit ${i.profit_pct}% ${(i.profit_basis || 'own') === 'pool' ? 'of whole pool profit' : 'of own share'} · loss ${i.loss_pct}% of own money share ${invStatus(i.status)}</p></div>
+      <p class="muted">${esc(i.phone || '')} · from ${esc(i.start_date)} · profit ${i.profit_pct}% · loss ${i.loss_pct}% ${invStatus(i.status)}</p></div>
       <div class="head-tools noprint">${write ? '<button class="btn" id="invEditInvestor">Edit investor</button><button class="btn" id="invAddPayout">+ Payout</button>' : ''}<button class="btn primary" onclick="window.print()">Print statement</button></div></div>
       <div class="kpis">
         <div class="kpi"><span>Capital</span><strong>${money(s.capital)}</strong><small>In pools ${money(s.contributedToPools)} · unallocated ${money(s.unallocatedCapital)}</small></div>
@@ -643,7 +572,7 @@
   // অর্ডার, Cash book, কুরিয়ার, স্টক আর সেটিংস মিলিয়ে দেখে কোথায় ভুল আছে বলে দেয়
   let ckFilter = 'all';
   function setAuditBadge(c) { const b = $('#bAudit'); if (!b || !c) return; const n = c.error + c.warn; b.textContent = n; b.hidden = !n; b.classList.toggle('err', c.error > 0); }
-  const CK_AREA = { money: 'Orders and money', orders: 'Orders', courier: 'Courier', cashbook: 'Cash book', shareholders: 'Shareholders', investments: 'Investments', stock: 'Stock and costs', settings: 'Settings' };
+  const CK_AREA = { money: 'Orders and money', orders: 'Orders', courier: 'Courier', cashbook: 'Cash book', shareholders: 'Shareholders', stock: 'Stock and costs', settings: 'Settings' };
   const CK_PAGE = { 'accounts/settings': 'Open Accounts settings', 'accounts/partners': 'Open Shareholders', 'accounts/book': 'Open Cash book', products: 'Open Products', custom: 'Open Tailoring' };
   const CK_LV = { error: ['Must fix', 'The numbers are wrong until this is fixed'], warn: ['Check', 'May be wrong, worth a look'], info: ['Notes', 'Good to know, nothing is broken'] };
   async function viewCheckup() {
@@ -655,7 +584,7 @@
     const item = i => `<article class="ck-item lv-${i.level}">
         <span class="ck-lv">${CK_LV[i.level][0]}</span>
         <div class="ck-main"><h3>${esc(i.title)}</h3><p>${esc(i.detail)}</p><p class="ck-how"><b>How to fix:</b> ${esc(i.fix)}</p>
-        <div class="ck-acts">${i.order ? `<a class="btn ghost sm" href="#orders" data-q="${esc(i.order)}">Open order ${esc(i.order)}</a>` : ''}${(i.entries || []).slice(0, 8).map(id => `<button type="button" class="btn ghost sm" data-tx="${id}">Open TX-${id}</button>`).join('')}${(i.entries || []).length > 8 ? `<span class="muted small">+${i.entries.length - 8} more</span>` : ''}${i.page ? `<a class="btn ghost sm" href="#${esc(i.page)}">${CK_PAGE[i.page] || (i.page.startsWith('investments') ? 'Open Investments' : 'Open page')}</a>` : ''}${i.fixKey && canFix ? `<button type="button" class="btn primary sm" data-fix="${esc(i.fixKey)}" data-label="${esc(i.fixLabel || 'Fix now')}">${esc(i.fixLabel || 'Fix now')}</button>` : ''}</div></div></article>`;
+        <div class="ck-acts">${i.order ? `<a class="btn ghost sm" href="#orders" data-q="${esc(i.order)}">Open order ${esc(i.order)}</a>` : ''}${(i.entries || []).slice(0, 8).map(id => `<button type="button" class="btn ghost sm" data-tx="${id}">Open TX-${id}</button>`).join('')}${(i.entries || []).length > 8 ? `<span class="muted small">+${i.entries.length - 8} more</span>` : ''}${i.page ? `<a class="btn ghost sm" href="#${esc(i.page)}">${CK_PAGE[i.page] || 'Open page'}</a>` : ''}${i.fixKey && canFix ? `<button type="button" class="btn primary sm" data-fix="${esc(i.fixKey)}" data-label="${esc(i.fixLabel || 'Fix now')}">${esc(i.fixLabel || 'Fix now')}</button>` : ''}</div></div></article>`;
     $('#main').innerHTML = `<div class="vroot">
       <div class="page-head"><div><h1>Audit</h1><p class="muted">Checks that orders, the cash book, courier costs, stock and settings agree with each other. Checked ${ago(d.ranAt.slice(0, 19).replace('T', ' '))}.</p></div><button class="btn primary" id="ckRun">Run again</button></div>
       <div class="ck-sum">${['error', 'warn', 'info'].map(l => `<button type="button" class="ck-tile lv-${l}" data-ckf="${l}" aria-pressed="${ckFilter === l}"><b>${d.count[l]}</b><span>${CK_LV[l][0]}</span><small>${CK_LV[l][1]}</small></button>`).join('')}</div>
@@ -706,7 +635,6 @@
         <div class="kpi"><span>Last 30 days</span><strong>${money(d.month.rev)}</strong><small>${plural(d.month.n, 'order')}</small></div>
         <a class="kpi kpi-link" href="#reports"><span>Profit this month</span><strong class="${d.monthProfit.net < 0 ? 'neg' : ''}">${money(d.monthProfit.net)}</strong><small>${d.monthProfit.margin}% margin · avg order ${money(aov)}${d.monthProfit.missing ? ` · <em class="down">${d.monthProfit.missing} without cost</em>` : ''}</small></a>
       </div>
-      ${canRead('investments') ? '<div id="invDash"></div>' : ''}
       ${canRead('checkup') ? '<a class="card ck-dash" href="#checkup" id="ckDash"><i class="ck-dot"></i><span><b>Audit</b><span class="muted block" id="ckDashTxt">Checking orders and accounts…</span></span><span class="ck-go">Open audit</span></a>' : ''}
       <div class="dash-top">
         <section class="card goal-card"><div class="card-head"><h2>This month’s target</h2>${canWrite('goals') ? '<button class="text-btn" id="setGoal">Set target</button>' : ''}</div>
@@ -718,7 +646,7 @@
         <section class="card"><h2>Compared with last month</h2><p class="muted small">1st to today, against the same days last month</p>
           <div class="mom"><div><span>Sales</span><b>${money(d.mom.revenue)}</b>${d.mom.revenuePct == null ? '' : `<em class="${d.mom.revenuePct >= 0 ? 'up' : 'down'}">${d.mom.revenuePct >= 0 ? '▲' : '▼'} ${Math.abs(d.mom.revenuePct)}%</em>`}</div>
           <div><span>Orders</span><b>${d.mom.orders}</b>${d.mom.ordersPct == null ? '' : `<em class="${d.mom.ordersPct >= 0 ? 'up' : 'down'}">${d.mom.ordersPct >= 0 ? '▲' : '▼'} ${Math.abs(d.mom.ordersPct)}%</em>`}</div></div></section>
-        <section class="card"><div class="card-head"><h2>Due from customers</h2><a class="link" href="#orders" id="dueLink">See all</a></div><p class="goal-num"><b class="${d.dueTotal.v ? 'down' : ''}">${money(d.dueTotal.v)}</b></p><p class="muted small">${d.dueTotal.n} sale${d.dueTotal.n === 1 ? '' : 's'} not fully paid (hand sales)</p>${d.codPending && d.codPending.n ? `<p class="muted small">COD with courier: <b>${money(d.codPending.v)}</b> (${d.codPending.n} order${d.codPending.n > 1 ? 's' : ''}, comes after delivery)</p>` : ''}</section>
+        <section class="card"><div class="card-head"><h2>Due from customers</h2><a class="link" href="#orders" id="dueLink">See all</a></div><p class="goal-num"><b class="${d.dueTotal.v ? 'down' : ''}">${money(d.dueTotal.v)}</b></p><p class="muted small">${d.dueTotal.n} sale${d.dueTotal.n === 1 ? '' : 's'} not fully paid</p></section>
       </div>
       <div class="dash-top glance">
         <a class="card kpi-link" href="#courier"><h2>Courier this month</h2><p class="goal-num"><b>${money(d.courierMonth.cost)}</b></p><p class="muted small">${d.courierMonth.n} parcels · customers paid ${money(d.courierMonth.charged)} · <b class="${d.courierMonth.shopPaid ? 'down' : ''}">shop paid ${money(d.courierMonth.shopPaid)}</b>${d.courierMonth.free ? ` · ${d.courierMonth.free} free delivery` : ''}</p></a>
@@ -750,22 +678,6 @@
   }
 
   function bindDash() {
-    if ($('#invDash')) api('investments').then(v => {
-      const el = $('#invDash'); if (!el || (!v.investments.length && !v.pools.length)) return;
-      const open = v.pools.filter(p => p.status !== 'closed');
-      const sum = k => open.reduce((t, p) => t + (p.summary[k] || 0), 0);
-      const investorMoney = open.reduce((t, p) => t + p.contributions.filter(c => c.source_type === 'investor').reduce((a, c) => a + c.amount, 0), 0);
-      const due = v.investments.reduce((t, i) => t + (i.summary.profitDue || 0), 0);
-      const noLot = open.filter(p => !p.lots.length).length;
-      const net = sum('realizedNet');
-      el.innerHTML = `<a class="card kpi-link" href="#investments" style="display:block;margin-bottom:16px"><div class="card-head"><h2>Investment</h2><span class="link">Open</span></div>
-        <div class="kpis" style="margin:0">
-          <div class="kpi"><span>Money in pools</span><strong>${money(sum('totalFunding'))}</strong><small>investor ${money(investorMoney)} · ${open.length} pool</small></div>
-          <div class="kpi"><span>Spent on goods</span><strong>${money(sum('spentOnGoods'))}</strong><small>unspent ${money(sum('unspent'))}${noLot ? ` · <em class="down">${noLot} pool${noLot > 1 ? 's' : ''} without a lot</em>` : ''}</small></div>
-          <div class="kpi"><span>Pool profit</span><strong class="${net < 0 ? 'neg' : ''}">${invSigned(net)}</strong><small>from delivered orders · unsettled ${invSigned(sum('unsettledNet'))}</small></div>
-          <div class="kpi"><span>Profit due to investors</span><strong>${money(due)}</strong><small>${v.investments.filter(i => i.status === 'active').length} active investor</small></div>
-        </div></a>`;
-    }).catch(() => {});
     if ($('#ckDash')) api('checkup').then(c => {
       const el = $('#ckDash'); if (!el) return;
       setAuditBadge(c.count);
@@ -878,7 +790,11 @@
     }));
     $('#main').querySelectorAll('[data-cstatus]').forEach(b => b.addEventListener('click', async () => {
       b.disabled = true;
-      try { const r = await api('courier/' + b.dataset.cstatus); toast('Courier status: ' + (r.status || 'unknown').replace(/_/g, ' ')); reload(); } catch (e) { fail(e); b.disabled = false; }
+      try { const r = await api('courier/' + b.dataset.cstatus); toast(`Steadfast: ${(r.deliveryStatus || r.status || 'unknown').replace(/_/g, ' ')} · ${r.codStatus || ''} · checked ${r.checkedAt || ''}`); reload(); } catch (e) { fail(e); b.disabled = false; }
+    }));
+    $('#main').querySelectorAll('.tracking-form').forEach(fm => fm.addEventListener('submit', async e => {
+      e.preventDefault();
+      try { const r = await api('orders/' + fm.dataset.id, { method: 'PUT', body: { tracking_code: fm.tracking_code.value.trim(), consignment: fm.consignment.value.trim() } }); toast('Tracking saved' + (r.tracking ? ': ' + r.tracking : '')); reload(); } catch (err) { fail(err); }
     }));
     if (orderQuery && orders.length === 1) $('#main').querySelector('.order').open = true;
   }
@@ -928,7 +844,7 @@
         <div class="o-main"><strong>${esc(o.order_no)}${hasCustom ? ' <b class="tag">Custom</b>' : ''} <b class="chtag ch-${esc(o.channel || 'website')}">${CH[o.channel || 'website'] || o.channel}</b></strong><span class="muted">${fmtWhen(o.created_at)}${o.sold_by && o.channel !== 'website' ? ' · ' + esc(o.sold_by) : ''}</span></div>
         <div class="o-cust">${esc(o.name)}<span class="muted">${esc(phone)} ${histChip(o.history)}</span></div>
         <div class="o-total">${money(o.total)}<span class="muted">${o.payment === 'bkash_online' ? (o.paid ? '<b class="paid">bKash paid</b>' : 'bKash, not paid yet') : o.payment === 'bkash' ? 'bKash/Nagad' : 'COD'}</span></div>
-        <span class="badge st-${o.status}">${o.status === 'cancelled' && o.cancel_type === 'returned' ? 'Returned' : stLabel(o.status)}</span>${dueOf(o) ? `<span class="duetag">Due ${money(dueOf(o))}</span>` : codOf(o) ? `<span class="duetag" title="The courier collects this from the customer on delivery">COD to collect ${money(codOf(o))}</span>` : ''}
+        <span class="badge st-${o.status}">${o.status === 'cancelled' && o.cancel_type === 'returned' ? 'Returned' : stLabel(o.status)}</span>${dueOf(o) ? `<span class="duetag">Due ${money(dueOf(o))}</span>` : ''}
       </summary>
       <div class="o-body">
         <div class="o-cols">
@@ -939,7 +855,8 @@
             ${o.payment === 'bkash' || (o.payment === 'bkash_online' && o.paid) ? `<p><b>bKash${o.payment === 'bkash_online' ? ' (online)' : '/Nagad'} TrxID:</b> ${esc(o.trx)}</p>` : ''}
             <div class="fraud" data-fraud="${esc(phone)}"><button class="btn ghost sm" type="button">Check customer record</button></div>
             ${o.note ? `<p><b>Customer note:</b> ${esc(o.note)}</p>` : ''}
-            ${o.consignment ? `<p class="courier-line"><b>Steadfast</b> #${esc(o.consignment)}${o.tracking_code ? ` · <a href="https://steadfast.com.bd/t/${esc(o.tracking_code)}" target="_blank" rel="noopener">${esc(o.tracking_code)}</a>` : ''}${o.courier_status ? ` · <span class="badge">${esc(o.courier_status.replace(/_/g, ' '))}</span>` : ''}</p>` : ''}
+            ${(o.consignment || o.tracking_code) ? `<p class="courier-line"><b>Steadfast</b>${o.consignment ? ` #${esc(o.consignment)}` : ''}${o.tracking_code ? ` · <a href="https://steadfast.com.bd/t/${esc(o.tracking_code)}" target="_blank" rel="noopener">${esc(o.tracking_code)}</a>` : ''}${o.courier_status ? ` · <span class="badge">${esc(o.courier_status.replace(/_/g, ' '))}</span>` : ''}${o.courier_cod_status ? `<br><span class="muted small">${esc(o.courier_cod_status)}</span>` : ''}${o.courier_status_checked_at ? `<br><span class="muted small">Last checked ${esc(o.courier_status_checked_at)}</span>` : ''}</p>` : ''}
+            <form class="tracking-form" data-id="${o.id}"><h4>Steadfast tracking</h4><div class="g2"><label class="field"><span>Consignment ID</span><input name="consignment" value="${esc(o.consignment || '')}" placeholder="e.g. 330053456"></label><label class="field"><span>Tracking code</span><input name="tracking_code" value="${esc(o.tracking_code || '')}" placeholder="e.g. 330053456"></label></div><p class="muted small">For parcels booked in the Steadfast app, paste the consignment/tracking number here — it does not book a new parcel. Leave consignment blank and it uses the tracking code.</p><button class="btn ghost sm" type="submit">Save tracking</button></form>
             <form class="note-form" data-id="${o.id}"><h4>Private note</h4><textarea name="note" rows="2" placeholder="Courier tracking number, call notes…">${esc(o.admin_note || '')}</textarea><button class="btn ghost sm" type="submit">Save note</button></form>
           </div>
           <div>
@@ -958,8 +875,8 @@
           <a class="btn ghost sm" href="tel:${esc(phone)}">Call</a>
           <button class="btn ghost sm" type="button" data-print="${o.id}">Print invoice</button>
           ${o.items.some(l => l.custom) ? `<button class="btn ghost sm" type="button" data-tailor="${o.id}">Print tailor sheet</button>` : ''}
-          ${o.consignment ? `<button class="btn ghost sm" type="button" data-cstatus="${o.id}">Check courier status</button>`
-            : o.status !== 'cancelled' && o.status !== 'delivered' ? `<button class="btn ghost sm" type="button" data-courier="${o.id}">Send to Steadfast</button>` : ''}
+          ${(o.consignment || o.tracking_code) ? `<button class="btn ghost sm" type="button" data-cstatus="${o.id}">Check Steadfast status</button>` : ''}
+          ${!o.consignment && o.status !== 'cancelled' && o.status !== 'delivered' ? `<button class="btn ghost sm" type="button" data-courier="${o.id}">Send to Steadfast</button>` : ''}
           ${dueOf(o) && canWrite('due') ? `<button class="btn primary sm" type="button" data-due="${o.id}">Collect due ${money(dueOf(o))}</button>` : ''}
           ${['super', 'admin'].includes(ME.user.role) ? `<button class="btn ghost sm" type="button" data-oedit="${o.id}">Edit order</button>` : ''}
           <span class="spacer"></span>
@@ -1400,7 +1317,7 @@
           <div class="pthumb" style="--c:${esc(p.color_hex)}">${p.images[0] ? `<img src="/img/${esc(p.images[0])}" alt="" loading="lazy">` : ''}</div>
           <div class="pinfo"><strong>${esc(p.name_en)}</strong><span class="muted">${esc(p.code)} · ${esc(p.color_en || '')} · ${esc(catName(p.category_id))}</span></div>
           <div class="pprice">${money(p.price)}</div>
-          ${p.made_to_order ? '<div class="pstock">Made to order<span class="muted">never sold out</span></div>' : `<div class="pstock ${stock === 0 ? 'zero' : stock <= 5 ? 'low' : ''}">${stock} in stock${out ? `<span class="muted">${out} size${out > 1 ? 's' : ''} sold out</span>` : ''}${waiting(p.code) ? `<span class="waiting">${waiting(p.code)} waiting for restock</span>` : ''}</div>`}
+          <div class="pstock ${stock === 0 ? 'zero' : stock <= 5 ? 'low' : ''}">${stock} in stock${out ? `<span class="muted">${out} size${out > 1 ? 's' : ''} sold out</span>` : ''}${waiting(p.code) ? `<span class="waiting">${waiting(p.code)} waiting for restock</span>` : ''}</div>
           <div>${p.active ? '<span class="badge st-delivered">Live</span>' : '<span class="badge">Hidden</span>'}</div>
         </a>`;
       }).join('')}</div>` : '<p class="empty">No products yet. Add your first product.</p>'}`;
@@ -1413,7 +1330,7 @@
     const p = isNew ? {
       code: nextCode(), category_id: (categories[0] || {}).id, group_key: '', name_en: '', name_bn: '', desc_en: '', desc_bn: '',
       features_en: '', features_bn: '', fabric_en: '', fabric_bn: '', gsm: '', color_en: '', color_bn: '', color_hex: '#F2F0EA',
-      price: '', compare_price: '', badge_en: '', badge_bn: '', is_new: 1, active: 1, made_to_order: 1, sort: 0, images: [],
+      price: '', compare_price: '', badge_en: '', badge_bn: '', is_new: 1, active: 1, sort: 0, images: [],
       sizes: THOBE_SIZES.map(l => ({ id: 0, label: l, stock: 0 }))
     } : products.find(x => String(x.id) === arg);
     if (!p) { $('#main').innerHTML = '<p class="empty">Product not found.</p>'; return; }
@@ -1454,7 +1371,6 @@
             <div class="checks">
               <label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> Show on website</label>
               <label class="check"><input type="checkbox" name="is_new" ${p.is_new ? 'checked' : ''}> New arrival</label>
-              <label class="check" title="Sewn after the order comes: every size can always be ordered and stock is not counted"><input type="checkbox" name="made_to_order" ${p.made_to_order ? 'checked' : ''}> Made to order (never sold out)</label>
             </div>
           </div>
           <div class="g2">
@@ -1476,7 +1392,6 @@
 
         <section class="card">
           <h2>Sizes and stock</h2>
-          <p class="muted small">For a made-to-order product, keep the sizes. Stock is not used: every size stays available and orders do not reduce it.</p>
           <div class="sizes-ed" id="sizesEd"></div>
           <div class="row-btns">
             <button type="button" class="btn ghost sm" id="addSize">Add size</button>
@@ -1509,11 +1424,9 @@
           <a class="btn ghost" href="#products">Cancel</a>
           <button class="btn primary" type="submit" id="saveBtn">${isNew ? 'Add product' : 'Save changes'}</button>
         </div>
-      </form>
-      ${isNew ? '' : '<section class="card editor" id="fbCard"><h2>Share on Facebook</h2><p class="muted small">Loading…</p></section>'}`;
+      </form>`;
 
     const form = $('#pForm');
-    if (!isNew) fbShareCard(p).catch(() => {});
 
     function drawImages() {
       $('#imgs').innerHTML = images.map((k, i) => `<div class="img">
@@ -1570,7 +1483,7 @@
     form.addEventListener('submit', async e => {
       e.preventDefault();
       const fd = Object.fromEntries(new FormData(form));
-      const body = { ...fd, active: form.active.checked, is_new: form.is_new.checked, made_to_order: form.made_to_order.checked, images, sizes };
+      const body = { ...fd, active: form.active.checked, is_new: form.is_new.checked, images, sizes };
       if (!body.name_en.trim()) return toast('Enter the English name.', true);
       if (body.price === '') return toast('Enter the price.', true);
       if (!sizes.filter(s => s.label.trim()).length) return toast('Add at least one size.', true);
@@ -1586,66 +1499,6 @@
       if (!confirm(`Delete "${p.name_en}"? This also deletes its photos and cannot be undone.`)) return;
       try { await api('products/' + p.id, { method: 'DELETE' }); toast('Product deleted'); location.hash = 'products'; } catch (err) { fail(err); }
     });
-  }
-
-  // ---------- Share a product on the Facebook Page ----------
-  function fbCaption(p, lang) {
-    const link = location.origin + '/p/' + encodeURIComponent(p.code);
-    const sizes = (p.sizes || []).map(s => s.label).filter(Boolean).join(', ');
-    const feats = String(lang === 'bn' ? (p.features_bn || p.features_en || '') : (p.features_en || '')).split('\n').map(x => x.trim()).filter(Boolean).slice(0, 4);
-    if (lang === 'bn') return [
-      `✨ ${p.name_bn || p.name_en}${(p.color_bn || p.color_en) ? ' — ' + (p.color_bn || p.color_en) : ''}`,
-      `💰 দাম: ${Number(p.price).toLocaleString('en-IN')} টাকা${p.compare_price ? ` (আগে ${Number(p.compare_price).toLocaleString('en-IN')} টাকা)` : ''}`,
-      sizes ? `📏 সাইজ: ${sizes}` : '', ...feats.map(x => '✔️ ' + x),
-      p.made_to_order ? '🧵 অর্ডার পেয়ে আপনার জন্য বানানো হয়' : '',
-      '🚚 সারা বাংলাদেশে ক্যাশ অন ডেলিভারি', `🛒 অর্ডার করুন: ${link}`, `কোড: ${p.code}`, '', '#AlHadaf #Thobe #Jubba #জুব্বা'
-    ].filter(x => x !== '').join('\n').replace(/\n#/, '\n\n#');
-    return [
-      `✨ ${p.name_en}${p.color_en ? ' — ' + p.color_en : ''}`,
-      `💰 Price: BDT ${Number(p.price).toLocaleString('en-IN')}${p.compare_price ? ` (was BDT ${Number(p.compare_price).toLocaleString('en-IN')})` : ''}`,
-      sizes ? `📏 Sizes: ${sizes}` : '', ...feats.map(x => '✔️ ' + x),
-      p.made_to_order ? '🧵 Made to order for you' : '',
-      '🚚 Cash on delivery all over Bangladesh', `🛒 Order: ${link}`, `Code: ${p.code}`, '', '#AlHadaf #Thobe #Jubba'
-    ].filter(x => x !== '').join('\n').replace(/\n#/, '\n\n#');
-  }
-  async function fbShareCard(p) {
-    const el = $('#fbCard'); if (!el) return;
-    const st = await api('facebook').catch(() => ({ ready: false, posts: [] }));
-    const link = location.origin + '/p/' + encodeURIComponent(p.code);
-    const mine = (st.posts || []).filter(x => x.product_code === p.code);
-    el.innerHTML = `<h2>Share on Facebook</h2>
-      <p class="muted small">Edit the text if you like, then post. The link opens this product on the website, and Facebook shows its photo.</p>
-      <div class="row-btns" style="margin-bottom:8px"><button type="button" class="btn ghost sm" data-fblang="en">English text</button><button type="button" class="btn ghost sm" data-fblang="bn">বাংলা text</button></div>
-      <label class="field"><span>Post text</span><textarea id="fbMsg" rows="9">${esc(fbCaption(p, 'en'))}</textarea></label>
-      ${st.ready ? `<label class="field"><span>Post as</span><select id="fbMode"><option value="photos">Photos (up to 4) + text</option><option value="link">Link with preview + text</option></select></label>` : ''}
-      <div class="row-btns">
-        ${st.ready ? '<button type="button" class="btn primary" id="fbPostBtn">Post to Facebook Page</button>' : ''}
-        <button type="button" class="btn ${st.ready ? 'ghost' : 'primary'}" id="fbCopy">Copy text</button>
-        <a class="btn ghost" id="fbShare" target="_blank" rel="noopener" href="https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(link)}">Open Facebook share</a>
-      </div>
-      <p class="muted small" id="fbNote">${st.ready ? 'Posts straight to your Facebook Page.' : 'Copy the text, press <b>Open Facebook share</b>, choose <b>Share to a Page</b> › your Page, paste the text and post.'}</p>
-      ${st.ready ? '' : `<details class="muted small"><summary>Post straight to the Page with one click (one-time setup)</summary>
-        <ol><li>On <b>developers.facebook.com</b>, create an app (type Business) with the Facebook account that manages the Page.</li>
-        <li>Open <b>Tools › Graph API Explorer</b>, pick the app, choose <b>Get Page Access Token</b> for your Page, and allow <b>pages_manage_posts</b> and <b>pages_read_engagement</b>.</li>
-        <li>Make the token long-lived (Access Token Debugger › <b>Extend Access Token</b>), then get the Page token again from <b>me/accounts</b>.</li>
-        <li>In Cloudflare › al-hadaf › Settings › Variables and Secrets, add <b>FB_PAGE_ID</b> (the Page ID) and <b>FB_PAGE_TOKEN</b> (the Page token) as type <b>Secret</b>.</li>
-        <li>Reload this page: a <b>Post to Facebook Page</b> button appears.</li></ol></details>`}
-      ${mine.length ? `<h3 class="sub">Posted before</h3><ul class="mini-list">${mine.slice(0, 5).map(x => `<li><div class="exp-li"><span>${esc(x.created_at.slice(0, 16))} · ${esc(x.created_by || '')} · ${esc(x.mode)}</span>${x.url ? `<a class="link" href="${esc(x.url)}" target="_blank" rel="noopener">Open post</a>` : ''}</div></li>`).join('')}</ul>` : ''}`;
-    el.querySelectorAll('[data-fblang]').forEach(b => b.onclick = () => { $('#fbMsg').value = fbCaption(p, b.dataset.fblang); });
-    $('#fbCopy').onclick = async () => {
-      try { await navigator.clipboard.writeText($('#fbMsg').value); toast('Text copied'); }
-      catch (e) { $('#fbMsg').select(); document.execCommand('copy'); toast('Text copied'); }
-    };
-    const post = $('#fbPostBtn');
-    if (post) post.onclick = async () => {
-      if (!await invConfirm('Post this product to your Facebook Page now? Everyone who follows the Page can see it.')) return;
-      post.disabled = true; post.textContent = 'Posting…';
-      try {
-        const r = await api('facebook/post', { method: 'POST', body: { code: p.code, message: $('#fbMsg').value, mode: $('#fbMode').value } });
-        toast(r.mode === 'photos' ? 'Posted with photos' : 'Posted with link');
-        fbShareCard(p);
-      } catch (err) { fail(err); post.disabled = false; post.textContent = 'Post to Facebook Page'; }
-    };
   }
 
   function nextCode() {
@@ -2025,7 +1878,7 @@
           </div>
         </section>
         <section class="card"><h2>Courier</h2>
-          <p class="muted small">${integ.steadfast ? '<span class="badge st-delivered">Steadfast connected</span> ' : '<span class="badge">Not set up</span> '}With Steadfast connected, each order gets a “Send to Steadfast” button that books the parcel and saves the tracking number. Add <b>STEADFAST_API_KEY</b> and <b>STEADFAST_SECRET_KEY</b> as secrets in Cloudflare (ask Steadfast support for your API keys).</p>
+          <p class="muted small">${integ.steadfast ? '<span class="badge st-delivered">Steadfast connected</span> ' : '<span class="badge">Not set up</span> '}With Steadfast connected, each order gets a “Send to Steadfast” button that books the parcel and saves the tracking number. Parcels booked in the Steadfast app can be tracked too: paste the consignment/tracking number in the order (Edit order or the Steadfast tracking form), then use “Check Steadfast status” — it only reads the live status and never books a new parcel. Add <b>STEADFAST_API_KEY</b> and <b>STEADFAST_SECRET_KEY</b> as secrets in Cloudflare (ask Steadfast support for your API keys).</p>
         </section>
         <section class="card"><h2>Backup</h2>
           <p class="muted small">A full copy of orders, customers, products and accounts. Every Friday night it is also sent to your Telegram. Keep the file safe; photos stay in Cloudflare.</p>
@@ -2277,18 +2130,10 @@
       <div class="kpis kpis-5">
         <div class="kpi kpi-net"><span>Money in hand now</span><strong>${tk(d.cashNow)}</strong><small>Cash + bKash + Nagad + Bank</small></div>
         <div class="kpi"><span>Courier owes you</span><strong>${tk(d.courierDue)}</strong><small>COD collected, not yet paid to you</small></div>
-        <div class="kpi"><span>Joma (${from.slice(5)} to ${to.slice(5)})</span><strong class="up">${tk(d.periodIn - (d.periodInvestIn || 0) - (d.periodShareIn || 0))}</strong><small>sales and other${(d.periodInvestIn || d.periodShareIn) ? ` · <b>capital not included:</b>${d.periodInvestIn ? ` investor ${tk(d.periodInvestIn)}` : ''}${d.periodShareIn ? ` shareholder ${tk(d.periodShareIn)}` : ''} · total ${tk(d.periodIn)}` : ` · ${d.entries} entries`}</small></div>
-        <div class="kpi"><span>Khoroch</span><strong class="down">${tk(d.periodOut - (d.periodInvestPayout || 0))}</strong><small>stock bought ${tk(d.stockBought)}${d.periodInvestPayout ? ` · investor payout not included ${tk(d.periodInvestPayout)}` : ''}</small></div>
+        <div class="kpi"><span>Joma (${from.slice(5)} to ${to.slice(5)})</span><strong class="up">${tk(d.periodIn)}</strong><small>${d.entries} entries</small></div>
+        <div class="kpi"><span>Khoroch</span><strong class="down">${tk(d.periodOut)}</strong><small>stock bought ${tk(d.stockBought)}</small></div>
         <a class="kpi kpi-link" href="#reports"><span>Net profit</span><strong class="${d.profit.net < 0 ? 'neg' : ''}">${tk(d.profit.net)}</strong><small>${d.profit.old ? `old rule up to ${shortDay(d.profit.old.to)}` : `${d.profit.margin}% margin`}${d.profit.missing ? ` · <em class="down">${d.profit.missing} without cost</em>` : ''}</small></a>
       </div>
-      ${d.totalOut ? `<section class="card"><div class="card-head"><h2>Total khoroch since the start${d.totalOut.since ? ` (from ${esc(d.totalOut.since)})` : ''}</h2><a class="link" href="#accounts/book">Cash book</a></div>
-        <p class="goal-num"><b class="down">${tk(d.totalOut.all)}</b> <span class="muted small">${d.totalOut.n} entries · transfers not counted</span></p>
-        <div class="kpis" style="margin:0">
-          <div class="kpi"><span>Jubba materials</span><strong>${tk(d.totalOut.goods)}</strong><small>fabric, thread, buttons, accessories</small></div>
-          <div class="kpi"><span>Machines and tools</span><strong>${tk(d.totalOut.machine)}</strong><small>kept and used again and again</small></div>
-          <div class="kpi"><span>Running costs</span><strong>${tk(d.totalOut.running)}</strong><small>rent, packaging, courier, other</small></div>
-          <div class="kpi"><span>Profit / payouts paid</span><strong>${tk(d.totalOut.investorPayout + d.totalOut.partnerPayout + d.totalOut.loan)}</strong><small>investor ${tk(d.totalOut.investorPayout)} · shareholder ${tk(d.totalOut.partnerPayout)}${d.totalOut.loan ? ` · loan ${tk(d.totalOut.loan)}` : ''}</small></div>
-        </div></section>` : ''}
       <div class="acc-cards">${d.accounts.filter(a => a.active).map(a => `<a class="acard ak-${a.kind}" href="#accounts/book" data-acc="${a.id}"><span>${esc(a.name)}</span><strong class="${a.balance < 0 ? 'neg' : ''}">${tk(a.balance)}</strong></a>`).join('')}</div>
       <div class="dash-grid"><div class="dash-col">
         <section class="card"><div class="card-head"><h2>Joma and khoroch, last 12 months</h2><span class="muted small"><i class="lg lg-in"></i> Joma <i class="lg lg-out"></i> Khoroch</span></div>${monthBars(d.months)}</section>
@@ -2836,14 +2681,10 @@
   async function saleForm() {
     SM = await api('sales/meta');
     if (!custList.length) { try { custList = await api('customers'); } catch (e) { custList = []; } }
-    const accOf = kind => (SM.accounts.find(a => a.kind === kind) || SM.accounts.find(a => a.kind === 'cash') || SM.accounts[0] || {}).id;
-    const st = { type: 'hand', lines: [], payments: [{ account_id: accOf('cash'), amount: '' }] };
+    const st = { lines: [], payments: [{ account_id: (SM.accounts.find(a => a.kind === 'cash') || SM.accounts[0] || {}).id, amount: '' }] };
     $('#main').innerHTML = `<div class="vroot"><div class="page-head"><div><h1>New sale</h1><p class="muted">For sales in the shop, on Facebook, WhatsApp or by phone. Stock, accounts and the customer’s history update by themselves.</p></div><a class="btn ghost" href="#sales">Sales report</a></div>
       <form id="saleF" class="sale-grid" autocomplete="off">
         <div class="sale-left">
-          <section class="card"><h2>Type of sale</h2>
-            <div class="pay-seg sale-type" role="group" aria-label="Type of sale">${[['hand', 'Hand cash / shop'], ['cod', 'Courier, cash on delivery'], ['prepaid', 'Courier, paid in advance'], ['due', 'Customer pays later (baki)']].map(([k, l], i) => `<button type="button" data-st="${k}" aria-pressed="${i === 0}">${l}</button>`).join('')}</div>
-            <p class="muted small" id="stHelp"></p></section>
           <section class="card"><h2>Items</h2>
             <div class="pick"><input type="search" id="pSearch" placeholder="Search product name, code or colour"><div id="pList" class="spick"></div></div>
             <div id="lines"></div>
@@ -2854,14 +2695,14 @@
             <div id="custHint" class="muted small"></div>
             <datalist id="custPhones">${custList.slice(0, 500).map(c => `<option value="${esc(c.phone)}">${esc(c.name)}</option>`).join('')}</datalist>
             <div class="g2"><label class="field"><span>Where was it sold</span><select name="channel">${Object.entries(SM.channels).filter(([k]) => k !== 'website').map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
-              <label class="field" hidden><span>How it reaches the customer</span><select name="delivery_mode"><option value="handover">Customer took it now</option><option value="courier">Send by courier</option></select></label></div>
+              <label class="field"><span>How it reaches the customer</span><select name="delivery_mode"><option value="handover">Customer took it now</option><option value="courier">Send by courier</option></select></label></div>
             <div id="addrBox" hidden><label class="field"><span>Address</span><textarea name="address" rows="2"></textarea></label>
               <div class="g2"><label class="field"><span>Area</span><select name="area"><option value="inside">Inside Dhaka</option><option value="outside">Outside Dhaka</option></select></label>
               <label class="field"><span>Delivery charge</span><input type="number" name="delivery" min="0" value="0"></label></div>
               <div class="g2"><label class="field"><span>Courier cost <small>what you pay the courier</small></span><input type="number" name="courier_cost" min="0" id="cCost"></label>
               <label class="field"><span>Courier paid</span><select name="courier_paid_from"><option value="">Not yet (courier will cut it later)</option>${SM.accounts.map(a => `<option value="${a.id}">Now, from ${esc(a.name)}</option>`).join('')}</select></label></div>
               <p class="muted small" id="cKeep"></p>
-              <label class="field" hidden><span>The money not paid now will be</span><select name="due_from"><option value="courier">Collected by the courier (cash on delivery)</option><option value="customer">Paid by the customer later (baki)</option></select></label></div>
+              <label class="field"><span>The money not paid now will be</span><select name="due_from"><option value="courier">Collected by the courier (cash on delivery)</option><option value="customer">Paid by the customer later (baki)</option></select></label></div>
             <div class="g2"><label class="field"><span>Date <small>change it to enter an old sale</small></span><input type="date" name="day" value="${todayBD()}"></label>
               <label class="field"><span>Sold by</span><input name="sold_by" value="${esc(ME.user.name)}"></label></div>
             <label class="field"><span>Note <small>optional</small></span><input name="note"></label></section>
@@ -2872,52 +2713,20 @@
           <label class="field inline"><span>Discount</span><input type="number" name="discount" min="0" value="0"></label>
           <p class="row big"><span>Total</span><b id="sTot">৳ 0</b></p>
           <div class="pay-seg" role="group" aria-label="Payment">${[['full', 'Paid in full'], ['part', 'Part paid'], ['none', 'Not paid (due)']].map(([k, l], i) => `<button type="button" data-ps="${k}" aria-pressed="${i === 0}">${l}</button>`).join('')}</div>
-          <p class="muted small" id="payLbl" hidden></p>
           <div id="pays"></div>
           <button type="button" class="text-btn" id="addPay">+ Split payment (cash + bKash…)</button>
           <p class="row"><span id="sDueL">Due (baki)</span><b id="sDue">৳ 0</b></p>
-          <p class="small sale-what" id="sWhat"></p>
           <p class="err" id="sErr" hidden></p>
           <button class="btn primary block" type="submit" id="sSave">Save sale</button>
-          <p class="muted small" id="partHint">Leave the amount lower than the total if the customer will pay the rest later.</p>
+          <p class="muted small">Leave the amount lower than the total if the customer will pay the rest later.</p>
         </aside>
       </form></div>`;
     const f = $('#saleF');
-    const accName = id => (SM.accounts.find(a => a.id === Number(id)) || {}).name || 'the account';
-    const TYPE_HELP = {
-      hand: 'The customer takes it now and pays now (cash, bKash…). Saved as Delivered and the money goes into the account.',
-      cod: 'Sent by courier. The courier collects the money from the customer. Nothing goes into the accounts now, except any advance.',
-      prepaid: 'Sent by courier. The customer already paid (usually bKash), so the courier collects nothing.',
-      due: 'The customer takes it now and pays later. It shows under Due; press “Collect due” when the money comes.'
-    };
-    const setType = k => {
-      st.type = k;
-      f.querySelectorAll('[data-st]').forEach(x => x.setAttribute('aria-pressed', x.dataset.st === k));
-      const courier = k === 'cod' || k === 'prepaid';
-      f.delivery_mode.value = courier ? 'courier' : 'handover';
-      f.due_from.value = 'courier';
-      $('#addrBox').hidden = !courier;
-      $('#stHelp').textContent = TYPE_HELP[k];
-      const seg = f.querySelector('.pay-seg:not(.sale-type)');
-      seg.hidden = k !== 'hand';
-      seg.querySelectorAll('[data-ps]').forEach(x => x.setAttribute('aria-pressed', x.dataset.ps === 'full'));
-      $('#partHint').hidden = k !== 'hand';
-      $('#payLbl').hidden = k !== 'cod' && k !== 'prepaid';
-      $('#payLbl').textContent = k === 'cod' ? 'Advance received (optional, e.g. delivery charge by bKash):' : 'Paid in advance into:';
-      if (k === 'hand') { st.payTouched = false; st.payments = [{ account_id: accOf('cash'), amount: '' }]; }
-      if (k === 'prepaid') { st.payTouched = false; st.payments = [{ account_id: accOf('bkash'), amount: '' }]; }
-      if (k === 'cod') { st.payTouched = true; st.payments = [{ account_id: accOf('bkash'), amount: 0 }]; }
-      if (k === 'due') { st.payTouched = true; st.payments = [{ account_id: accOf('cash'), amount: 0 }]; }
-      $('#pays').hidden = k === 'due'; $('#addPay').hidden = k === 'due' || k === 'cod';
-      if (courier && !st.delTouched && SM.deliveryRates) f.delivery.value = SM.deliveryRates[f.area.value === 'outside' ? 'outside' : 'inside'] ?? 0;
-      if (!courier) { f.delivery.value = 0; st.delTouched = false; }
-      drawPays(); sync();
-    };
     const tot = () => { const sub = st.lines.reduce((t, l) => t + (Number(l.price) || 0) * (Number(l.qty) || 0), 0); const dis = Math.min(sub, Number(f.discount.value) || 0), del = f.delivery_mode.value === 'courier' ? Number(f.delivery.value) || 0 : 0; return { sub, total: sub - dis + del }; };
     const drawLines = () => {
       $('#lines').innerHTML = st.lines.length ? `<table class="tbl lines"><thead><tr><th>Item</th><th>Size</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th><th></th></tr></thead><tbody>${st.lines.map((l, i) => `<tr>
         <td>${l.sizeId ? `<b>${esc(l.name)}</b><span class="muted block">${esc(l.code)} · ${esc(l.color)}</span>` : `<input data-l="${i}" data-k="name" value="${esc(l.name)}" placeholder="Item name">`}</td>
-        <td>${l.sizeId ? `<select data-l="${i}" data-k="sizeId">${l.sizes.map(z => `<option value="${z.id}" ${z.id === l.sizeId ? 'selected' : ''} ${z.stock <= 0 && z.id !== l.sizeId ? 'disabled' : ''}>${esc(z.label)}${l.mto ? '' : ` (${z.stock})`}</option>`).join('')}</select>` : '<span class="muted">—</span>'}</td>
+        <td>${l.sizeId ? `<select data-l="${i}" data-k="sizeId">${l.sizes.map(z => `<option value="${z.id}" ${z.id === l.sizeId ? 'selected' : ''} ${z.stock <= 0 && z.id !== l.sizeId ? 'disabled' : ''}>${esc(z.label)} (${z.stock})</option>`).join('')}</select>` : '<span class="muted">—</span>'}</td>
         <td class="r"><input type="number" min="1" class="num" data-l="${i}" data-k="qty" value="${l.qty}"></td>
         <td class="r"><input type="number" min="0" class="num" data-l="${i}" data-k="price" value="${l.price}"></td>
         <td class="r">${money((Number(l.price) || 0) * (Number(l.qty) || 0))}</td><td><button type="button" class="icon" data-rm="${i}" aria-label="Remove">×</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted small empty-lines">Search above and tap a product to add it.</p>';
@@ -2934,12 +2743,6 @@
       $('#sSub').textContent = money(t.sub); $('#sTot').textContent = money(t.total); $('#sDue').textContent = money(Math.max(0, t.total - paid));
       $('#sDue').className = t.total - paid > 0 ? 'down' : '';
       $('#sDueL').textContent = f.delivery_mode.value === 'courier' && f.due_from.value === 'courier' ? 'Courier collects (COD)' : 'Due (baki)';
-      const left = Math.max(0, t.total - paid), acc1 = accName((st.payments[0] || {}).account_id);
-      $('#sWhat').innerHTML = !t.total ? '' : st.type === 'hand'
-        ? (left ? `<b>${money(paid)}</b> goes into ${esc(acc1)} now, <b class="down">${money(left)}</b> stays due from the customer.` : `<b>${money(paid)}</b> goes into ${esc(acc1)} now. Saved as Delivered.`)
-        : st.type === 'cod' ? `${paid ? `Advance <b>${money(paid)}</b> goes into ${esc(acc1)} now. ` : ''}The courier collects <b>${money(left)}</b> from the customer. Saved as Confirmed; when it is Delivered, the money shows under “Courier owes you”.`
-        : st.type === 'prepaid' ? (left ? `<b>${money(paid)}</b> paid into ${esc(acc1)}. <b class="down">The courier still collects ${money(left)}</b> (enter the full amount if all was paid).` : `<b>${money(paid)}</b> paid into ${esc(acc1)}. The courier collects nothing. Saved as Confirmed until you send it.`)
-        : `Nothing comes in now. <b class="down">${money(t.total)}</b> stays due from ${esc(f.name.value || 'the customer')}.`;
       // কুরিয়ার খরচ: এলাকার রেট নিজে বসে, হাতে বদলালে সেটাই থাকে
       if (!st.costTouched && SM.courierRates) f.courier_cost.value = SM.courierRates[f.area.value === 'outside' ? 'outside' : 'inside'] ?? '';
       const cc = Number(f.courier_cost.value) || 0;
@@ -2948,13 +2751,13 @@
     const plist = q => {
       q = q.trim().toLowerCase();
       const list = SM.products.filter(p => !q || [p.name, p.code, p.color].join(' ').toLowerCase().includes(q)).slice(0, 12);
-      $('#pList').innerHTML = list.map(p => `<button type="button" class="pitem" data-add="${p.id}"><span class="pi-img" style="--c:${esc(p.hex || '#ddd')}">${p.image ? `<img src="${esc(p.image)}" alt="">` : ''}</span><span><b>${esc(p.name)}</b><small>${esc(p.code)} · ${esc(p.color || '')} · ${money(p.price)}</small><small>${p.mto ? 'Made to order · any size' : p.sizes.map(z => `${esc(z.label)}:${z.stock}`).join(' ')}</small></span></button>`).join('') || '<p class="muted small">No product found.</p>';
+      $('#pList').innerHTML = list.map(p => `<button type="button" class="pitem" data-add="${p.id}"><span class="pi-img" style="--c:${esc(p.hex || '#ddd')}">${p.image ? `<img src="${esc(p.image)}" alt="">` : ''}</span><span><b>${esc(p.name)}</b><small>${esc(p.code)} · ${esc(p.color || '')} · ${money(p.price)}</small><small>${p.sizes.map(z => `${esc(z.label)}:${z.stock}`).join(' ')}</small></span></button>`).join('') || '<p class="muted small">No product found.</p>';
     };
     plist('');
     $('#pSearch').oninput = e => plist(e.target.value);
     $('#pList').onclick = e => { const b = e.target.closest('[data-add]'); if (!b) return; const p = SM.products.find(x => x.id === Number(b.dataset.add)); const z = p.sizes.find(x => x.stock > 0) || p.sizes[0];
       if (!z) return toast('This product has no sizes.', true);
-      st.lines.push({ sizeId: z.id, sizes: p.sizes, mto: p.mto, name: p.name, code: p.code, color: p.color, qty: 1, price: p.price }); drawLines(); };
+      st.lines.push({ sizeId: z.id, sizes: p.sizes, name: p.name, code: p.code, color: p.color, qty: 1, price: p.price }); drawLines(); };
     $('#addOther').onclick = () => { st.lines.push({ name: '', qty: 1, price: '' }); drawLines(); };
     $('#lines').oninput = e => { const el = e.target, i = el.dataset.l; if (i == null) return; const k = el.dataset.k; st.lines[i][k] = k === 'sizeId' ? Number(el.value) : el.value;
       if (k !== 'name') { const cell = el.closest('tr').children[4]; cell.textContent = money((Number(st.lines[i].price) || 0) * (Number(st.lines[i].qty) || 0)); } sync(); };
@@ -2963,7 +2766,7 @@
     $('#pays').oninput = e => { const el = e.target, i = el.dataset.p; if (i == null) return; st.payments[i][el.dataset.k] = el.value; if (el.dataset.k === 'amount') st.payTouched = true; sync(); };
     $('#pays').onchange = $('#pays').oninput;
     $('#pays').onclick = e => { const b = e.target.closest('[data-prm]'); if (b) { st.payments.splice(Number(b.dataset.prm), 1); drawPays(); sync(); } };
-    $('#saleF').querySelector('.pay-seg:not(.sale-type)').onclick = e => {
+    $('#saleF').querySelector('.pay-seg').onclick = e => {
       const b = e.target.closest('[data-ps]'); if (!b) return;
       $('#saleF').querySelectorAll('[data-ps]').forEach(x => x.setAttribute('aria-pressed', x === b));
       const k = b.dataset.ps, t = tot();
@@ -2974,25 +2777,18 @@
       drawPays(); sync(); if (k === 'part') { const i = $('#pays input'); if (i) i.focus(); }
     };
     $('#addPay').onclick = () => { st.payTouched = true; st.payments.push({ account_id: (SM.accounts.find(a => a.kind === 'bkash') || SM.accounts[0]).id, amount: '' }); drawPays(); };
-    f.querySelector('.sale-type').onclick = e => { const b = e.target.closest('[data-st]'); if (b) setType(b.dataset.st); };
-    f.discount.oninput = sync; f.delivery.oninput = () => { st.delTouched = true; sync(); };
-    f.area.onchange = () => { if (!st.delTouched && SM.deliveryRates) f.delivery.value = SM.deliveryRates[f.area.value === 'outside' ? 'outside' : 'inside'] ?? 0; sync(); };
-    f.name.oninput = sync;
+    f.discount.oninput = sync; f.delivery.oninput = sync; f.area.onchange = sync;
     f.courier_cost.oninput = () => { st.costTouched = true; sync(); };
     f.delivery_mode.onchange = () => { $('#addrBox').hidden = f.delivery_mode.value !== 'courier'; sync(); };
     f.due_from.onchange = sync;
     f.phone.oninput = () => { const ph = f.phone.value.replace(/\D/g, '').slice(-11), c = custList.find(x => x.phone === ph);
       $('#custHint').innerHTML = c ? `Returning customer: <b>${esc(c.name)}</b> · bought ${c.orders - c.cancelled} times · spent ${money(c.spent)}${c.due ? ` · <b class="down">due ${money(c.due)}</b>` : ''}` : (ph.length === 11 ? 'New customer' : '');
       if (c && !f.name.value) f.name.value = c.name; if (c && c.address && !f.address.value) f.address.value = c.address; };
-    drawLines(); drawPays(); setType('hand');
+    drawLines(); drawPays();
     f.onsubmit = async e => {
       e.preventDefault();
-      const body = { ...Object.fromEntries(new FormData(f)), items: st.lines.map(l => l.sizeId ? { sizeId: l.sizeId, qty: l.qty, price: l.price } : { name: l.name, qty: l.qty, price: l.price }), payments: st.payments.filter(p => Number(p.amount) > 0) };
-      $('#sErr').hidden = true;
-      const need = st.type === 'due' && !f.phone.value.trim() ? 'For a sale on baki, add the customer’s mobile number so you can find the due later.'
-        : (st.type === 'cod' || st.type === 'prepaid') && (!f.phone.value.trim() || f.address.value.trim().length < 5) ? 'For courier delivery, add the mobile number and the address.' : '';
-      if (need) { $('#sErr').textContent = need; $('#sErr').hidden = false; return; }
-      $('#sSave').disabled = true;
+      const body = { ...Object.fromEntries(new FormData(f)), items: st.lines.map(l => l.sizeId ? { sizeId: l.sizeId, qty: l.qty, price: l.price } : { name: l.name, qty: l.qty, price: l.price }), payments: st.payments };
+      $('#sSave').disabled = true; $('#sErr').hidden = true;
       try { const r = await api('sales', { method: 'POST', body }); toast(`Sale ${r.orderNo} saved${r.due ? ` · due ${money(r.due)}` : ''}`); location.hash = 'sales'; }
       catch (err) { $('#sErr').textContent = err.message; $('#sErr').hidden = false; $('#sSave').disabled = false; }
     };
@@ -3029,6 +2825,8 @@
       <p class="muted small">Set quantity to 0 to remove an item. Stock changes by the difference.</p>
       <div class="g3"><label class="field"><span>Delivery charge</span><input type="number" min="0" name="delivery" value="${o.delivery}"></label><label class="field"><span>Discount</span><input type="number" min="0" name="discount" value="${o.discount || 0}"></label>
         <label class="field"><span>Note</span><input name="note" value="${esc(o.note || '')}"></label></div>
+      <div class="g2"><label class="field"><span>Steadfast consignment ID</span><input name="consignment" value="${esc(o.consignment || '')}" placeholder="e.g. 330053456"></label><label class="field"><span>Steadfast tracking code</span><input name="tracking_code" value="${esc(o.tracking_code || '')}" placeholder="e.g. 330053456"></label></div>
+      <p class="muted small">Saving tracking here does not book a parcel. Use “Check Steadfast status” on the order to fetch the live status.</p>
       ${o.channel && o.channel !== 'website' ? `<div class="paid-edit"><div class="g3">
         <label class="field"><span>Money received so far <small>total ${money(o.total)}</small></span><input type="number" min="0" name="paid_amount" value="${o.paid_amount || 0}"></label>
         <label class="field"><span>If more was received, it came into</span><select name="pay_account_id">${(SM ? SM.accounts : []).map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('') || '<option value="">Cash</option>'}</select></label>
@@ -3062,9 +2860,9 @@
       </div>
       <div class="dash-grid"><div class="dash-col">
         <section class="card"><div class="card-head"><h2>Parcels</h2><label class="check"><input type="checkbox" id="cFree" ${cOnlyFree ? 'checked' : ''}> Only where the shop paid</label></div>
-          ${list.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Order</th><th>Customer</th><th>Area</th><th class="r">Customer paid</th><th class="r">Courier cost</th><th class="r">Shop paid</th></tr></thead><tbody>
+          ${list.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Order</th><th>Customer</th><th>Area</th><th>Tracking / Steadfast status</th><th class="r">Customer paid</th><th class="r">Courier cost</th><th class="r">Shop paid</th></tr></thead><tbody>
           ${list.map(o => `<tr><td><b>${esc(o.order_no)}</b><span class="muted block small">${esc(o.day)}${o.reason ? ' · ' + reasonTxt[o.reason] : ''}</span></td><td>${esc(o.name)}<span class="muted block small">${esc(o.phone || '')}</span></td>
-            <td>${o.area === 'outside' ? 'Outside' : 'Dhaka'}</td><td class="r">${money(o.charged)}</td>
+            <td>${o.area === 'outside' ? 'Outside' : 'Dhaka'}</td><td>${o.tracking_code ? `<a href="https://steadfast.com.bd/t/${esc(o.tracking_code)}" target="_blank" rel="noopener">${esc(o.tracking_code)}</a>` : (o.consignment ? esc(o.consignment) : '<span class="muted">No tracking yet</span>')}${o.courier_status ? `<br><span class="badge">${esc(o.courier_status.replace(/_/g, ' '))}</span>` : ''}${o.courier_cod_status ? `<br><span class="muted small">${esc(o.courier_cod_status)}</span>` : ''}${o.courier_status_checked_at ? `<br><span class="muted small">Checked ${esc(o.courier_status_checked_at)}</span>` : ''}${(o.consignment || o.tracking_code) ? ` <button class="btn ghost sm" type="button" data-cstatus="${o.id}">Check status</button>` : ''}</td><td class="r">${money(o.charged)}</td>
             <td class="r"><input class="num cc-in" type="number" min="0" value="${o.cost}" data-cc="${o.id}" title="${o.costSet ? 'Set by hand' : 'Your standard rate'}" ${canWrite('courier-cost') ? '' : 'disabled'}>${o.costSet ? '<span class="cc-set" title="Set by hand">✎</span>' : ''}</td>
             <td class="r ${o.cost - o.charged > 0 ? 'down' : 'muted'}">${o.cost - o.charged > 0 ? money(o.cost - o.charged) : '—'}</td></tr>`).join('')}</tbody></table></div>`
             : '<p class="muted">No parcels in this period. Orders count here once they are shipped.</p>'}
@@ -3081,6 +2879,10 @@
     $('#cFree').onchange = e => { cOnlyFree = e.target.checked; viewCourier().catch(fail); };
     root.querySelectorAll('[data-cc]').forEach(inp => inp.addEventListener('change', async () => {
       try { await api('courier-cost/' + inp.dataset.cc, { method: 'PUT', body: { courier_cost: inp.value } }); toast('Courier cost saved'); viewCourier().catch(fail); } catch (err) { fail(err); }
+    }));
+    root.querySelectorAll('[data-cstatus]').forEach(b => b.addEventListener('click', async () => {
+      b.disabled = true;
+      try { const r = await api('courier/' + b.dataset.cstatus); toast(`Steadfast: ${(r.deliveryStatus || r.status || 'unknown').replace(/_/g, ' ')} · ${r.codStatus || ''} · checked ${r.checkedAt || ''}`); viewCourier().catch(fail); } catch (e) { fail(e); b.disabled = false; }
     }));
   }
 

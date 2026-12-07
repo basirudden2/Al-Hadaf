@@ -22,7 +22,14 @@ Pool net = delivered net revenue (item price − discount/bundle/coupon share + 
 
 Each sale/expense event is attributed only among contributions dated on or before that event, so later money does not share earlier profit. Then the investor's profit % or loss % applies to their attributable part.
 
-Example: investor BDT 150,000 + own capital BDT 250,000 = BDT 400,000 pool. Investor funding is 37.5%. Pool net profit BDT 40,000 → attributable profit BDT 15,000 → at 25% profit share, investor profit is BDT 3,750. If the attributable part is a loss, the configured loss % (which may be 100%) applies to that attributable loss.
+**Profit % basis** (per investor): *Mot pool profit* (default for new investors) or *Investor er bhag* (older behaviour, kept for existing rows until edited).
+
+Example: investor BDT 150,000 + own capital BDT 250,000 = BDT 400,000 pool (investor 37.5%, own 62.5%).
+- Profit BDT 40,000, basis *mot pool profit*, 25% → investor BDT 10,000, Al Hadaf BDT 30,000.
+- Profit BDT 40,000, basis *investor er bhag*, 25% → attributable 15,000 × 25% = BDT 3,750, Al Hadaf the rest.
+- Loss BDT 40,000 (any basis), loss 100% → investor bears BDT 15,000 (100% of his 37.5%), Al Hadaf BDT 25,000. Loss always follows capital (Mudaraba/Musharakah).
+
+Own capital's share = its funding-% part + whatever the investor terms leave, so all shares add up to pool net.
 
 Permissions: Super admin/Admin/Accountant can read and write; View only can read; Order staff has no access. Investment changes are written to the Activity log and included in backup.
 

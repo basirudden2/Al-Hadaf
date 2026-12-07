@@ -207,7 +207,11 @@ const MIGRATIONS = [
   `ALTER TABLE investment_payouts ADD COLUMN post_to_account INTEGER DEFAULT 0`,
   `ALTER TABLE investment_payouts ADD COLUMN acc_entry_id INTEGER`,
   `ALTER TABLE pool_expenses ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP`,
-  `ALTER TABLE investment_payouts ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP`
+  `ALTER TABLE investment_payouts ADD COLUMN updated_at TEXT DEFAULT CURRENT_TIMESTAMP`,
+  // Investor profit basis: 'pool' = profit % of the whole pool profit (chukti "mot profit er 25%"),
+  // 'own' = profit % of the investor's own funding-% part (older behaviour, kept for existing rows).
+  // Loss is always shared by capital (funding %), then loss % applies (Mudaraba/Musharakah rule).
+  `ALTER TABLE investments ADD COLUMN profit_basis TEXT DEFAULT 'own'`
 ];
 
 const DEFAULT_SHOP = {
@@ -2535,7 +2539,8 @@ async function investmentData(env) {
     const contribs = contributions.results.filter(c => c.pool_id === pool.id).map(c => {
       const inv = c.investment_id ? invById[c.investment_id] : null;
       return { ...c, investor_name: inv ? inv.investor_name : c.contributor_name,
-        profit_pct: inv ? inv.profit_pct : null, loss_pct: inv ? inv.loss_pct : null, investment_status: inv ? inv.status : null };
+        profit_pct: inv ? inv.profit_pct : null, loss_pct: inv ? inv.loss_pct : null,
+        profit_basis: inv ? (inv.profit_basis || 'own') : null, investment_status: inv ? inv.status : null };
     });
     const totalFunding = contribs.reduce((s, c) => s + c.amount, 0);
     const poolLots = lots.results.filter(l => l.pool_id === pool.id).map(l => {
@@ -2574,23 +2579,15 @@ async function investmentData(env) {
         payout_count: payouts.results.filter(pay => pay.settlement_id === x.id).length }));
     const lastSettlement = poolSettlements.length ? poolSettlements.map(x => x.period_end).sort().slice(-1)[0] : '';
     const unsettledNet = invRound(events.filter(e => !lastSettlement || e.day > lastSettlement).reduce((sum, e) => sum + e.net, 0));
+    const shares = invShares(contribs, events);
     const enrichedContribs = contribs.map(c => {
-      let attributable = 0;
-      for (const e of events) {
-        const active = contribs.filter(x => !x.contribution_date || x.contribution_date <= e.day);
-        const activeTotal = active.reduce((sum, x) => sum + x.amount, 0);
-        if (activeTotal > 0 && active.some(x => x.id === c.id)) attributable += e.net * c.amount / activeTotal;
-      }
-      attributable = invRound(attributable);
-      const share = c.source_type === 'investor'
-        ? invRound(attributable >= 0 ? attributable * (c.profit_pct || 0) / 100 : attributable * (c.loss_pct || 0) / 100)
-        : attributable;
+      const { attributable, share, eligibleNet } = shares.get(c.id);
       const settledShare = invRound(poolSettlements.flatMap(x => x.lines)
         .filter(l => c.investment_id ? l.investment_id === c.investment_id : l.source_type === 'own' && l.contributor_name === c.contributor_name)
         .reduce((sum, l) => sum + l.share_amount, 0));
       const daysInPool = c.contribution_date ? Math.max(0, Math.round((Date.now() + 6 * 3600e3 - Date.parse(c.contribution_date + 'T00:00:00Z')) / 86400e3)) : 0;
       return { ...c, funding_pct: totalFunding ? invRound(c.amount / totalFunding * 100) : 0,
-        attributable_net: attributable, share_amount: share, settled_share: settledShare,
+        attributable_net: attributable, eligible_net: eligibleNet, share_amount: share, settled_share: settledShare,
         unsettled_share: invRound(share - settledShare), days_in_pool: daysInPool, weighted_balance: c.amount * daysInPool };
     });
     return { ...pool, contributions: enrichedContribs, lots: poolLots, expenses: poolExpenses, settlements: poolSettlements,
@@ -2629,11 +2626,47 @@ async function investmentData(env) {
   return { investments: investmentSummaries, pools: poolSummaries, accounts: accounts.results, finance: fin,
     formula: 'Pool net = delivered net revenue (item price - discount/bundle/coupon share + delivery share) - lot cost - courier - COD fee - direct pool expenses. Returned parcels charge courier only. Then funding % attribution, then investor profit/loss %.' };
 }
+// Shares for one pool over a list of events {day, net}.
+// 1) attributable: each event is split by funding % among contributions dated on/before it.
+// 2) investor share:
+//    - profit, basis 'pool': profit % of the pool net the investor was in (mot profit er %).
+//    - profit, basis 'own' : profit % of the investor's attributable part.
+//    - loss (either basis) : loss % of the investor's attributable (capital-proportional) loss.
+// 3) own capital (Al Hadaf) gets its attributable part plus whatever the investors' terms leave
+//    (attributable - share), split by own contribution amount, so all shares add up to pool net.
+function invShares(contribs, events) {
+  const out = new Map();
+  for (const c of contribs) {
+    let attributable = 0, eligibleNet = 0;
+    for (const e of events) {
+      const active = contribs.filter(x => !x.contribution_date || x.contribution_date <= e.day);
+      const activeTotal = active.reduce((sum, x) => sum + x.amount, 0);
+      if (activeTotal > 0 && active.some(x => x.id === c.id)) { attributable += e.net * c.amount / activeTotal; eligibleNet += e.net; }
+    }
+    attributable = invRound(attributable); eligibleNet = invRound(eligibleNet);
+    let share = attributable;
+    if (c.source_type === 'investor') {
+      const byPool = (c.profit_basis || 'own') === 'pool';
+      const inProfit = byPool ? eligibleNet >= 0 : attributable >= 0;
+      share = inProfit
+        ? invRound(Math.max(0, byPool ? eligibleNet : attributable) * (c.profit_pct || 0) / 100)
+        : invRound(Math.min(0, attributable) * (c.loss_pct || 0) / 100);
+    }
+    out.set(c.id, { attributable, eligibleNet, share });
+  }
+  const owns = contribs.filter(c => c.source_type !== 'investor');
+  const ownTotal = owns.reduce((sum, c) => sum + c.amount, 0);
+  const left = contribs.filter(c => c.source_type === 'investor')
+    .reduce((sum, c) => sum + out.get(c.id).attributable - out.get(c.id).share, 0);
+  if (ownTotal > 0 && left) for (const c of owns) { const r = out.get(c.id); r.share = invRound(r.attributable + left * c.amount / ownTotal); }
+  return out;
+}
 function invValidateInvestment(b, old) {
   const name = str(b.investor_name ?? (old && old.investor_name), 100);
   const capital = Math.round(Number(b.capital ?? (old && old.capital)) || 0);
   const profitPct = invPct(b.profit_pct ?? (old && old.profit_pct));
   const lossPct = invPct(b.loss_pct ?? (old && old.loss_pct));
+  const profitBasis = (b.profit_basis ?? (old && old.profit_basis) ?? 'pool') === 'own' ? 'own' : 'pool';
   const start = str(b.start_date ?? (old && old.start_date), 10);
   const status = ['active', 'paused', 'closed'].includes(b.status ?? (old && old.status)) ? (b.status ?? old.status) : 'active';
   if (name.length < 2) return { error: 'Write the investor name.' };
@@ -2641,7 +2674,7 @@ function invValidateInvestment(b, old) {
   if (profitPct == null || lossPct == null) return { error: 'Profit and loss % must be between 0 and 100.' };
   if (!invDayOk(start)) return { error: 'Choose the start date.' };
   return { value: { investor_name: name, phone: str(b.phone ?? (old && old.phone), 30), capital,
-    profit_pct: profitPct, loss_pct: lossPct, start_date: start, status, note: str(b.note ?? (old && old.note), 1000) } };
+    profit_pct: profitPct, loss_pct: lossPct, profit_basis: profitBasis, start_date: start, status, note: str(b.note ?? (old && old.note), 1000) } };
 }
 async function invValidateContributions(env, rows, poolId) {
   if (!Array.isArray(rows) || !rows.length) return { error: 'Add at least one funding contribution (investor or own capital).' };
@@ -2731,8 +2764,8 @@ async function investmentsApi(req, env, parts, m, url, user) {
     if (m === 'POST') {
       const v = invValidateInvestment(body);
       if (v.error) return bad(v.error);
-      const r = await D.prepare(`INSERT INTO investments (investor_name, phone, capital, profit_pct, loss_pct, start_date, status, note, created_by)
-        VALUES (?,?,?,?,?,?,?,?,?)`).bind(v.value.investor_name, v.value.phone, v.value.capital, v.value.profit_pct, v.value.loss_pct,
+      const r = await D.prepare(`INSERT INTO investments (investor_name, phone, capital, profit_pct, loss_pct, profit_basis, start_date, status, note, created_by)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(v.value.investor_name, v.value.phone, v.value.capital, v.value.profit_pct, v.value.loss_pct, v.value.profit_basis,
         v.value.start_date, v.value.status, v.value.note, user.name).run();
       await audit(env, user, 'ADD', 'investments', r.meta.last_row_id, `${v.value.investor_name}, capital ${v.value.capital}, profit ${v.value.profit_pct}%, loss ${v.value.loss_pct}%`);
       return json({ ok: true, id: r.meta.last_row_id });
@@ -2818,19 +2851,8 @@ async function investmentsApi(req, env, parts, m, url, user) {
       const r = await D.prepare('INSERT INTO pool_settlements (pool_id, period_start, period_end, pool_net, note, created_by) VALUES (?,?,?,?,?,?)')
         .bind(poolId, last || '', periodEnd, poolNet, str(body.note, 500), user.name).run();
       const sid = r.meta.last_row_id;
-      const lines = found.contributions.map(c => {
-        let attributable = 0;
-        for (const e of events) {
-          const active = found.contributions.filter(x => !x.contribution_date || x.contribution_date <= e.day);
-          const activeTotal = active.reduce((sum, x) => sum + x.amount, 0);
-          if (activeTotal > 0 && active.some(x => x.id === c.id)) attributable += e.net * c.amount / activeTotal;
-        }
-        attributable = invRound(attributable);
-        const share = c.source_type === 'investor'
-          ? invRound(attributable >= 0 ? attributable * (c.profit_pct || 0) / 100 : attributable * (c.loss_pct || 0) / 100)
-          : attributable;
-        return { c, attributable, share };
-      });
+      const shares = invShares(found.contributions, events);
+      const lines = found.contributions.map(c => ({ c, ...shares.get(c.id) }));
       await D.batch(lines.map(({ c, attributable, share }) => D.prepare(`INSERT INTO pool_settlement_lines
         (settlement_id, pool_id, contribution_id, investment_id, source_type, contributor_name, contribution_amount, attributable_net, share_amount)
         VALUES (?,?,?,?,?,?,?,?,?)`).bind(sid, poolId, c.id, c.investment_id, c.source_type, c.contributor_name, c.amount, attributable, share)));
@@ -2982,9 +3004,9 @@ async function investmentsApi(req, env, parts, m, url, user) {
       if (v.error) return bad(v.error);
       const contributed = await D.prepare('SELECT COALESCE(SUM(amount),0) AS v FROM pool_contributions WHERE investment_id = ?').bind(invId).first();
       if (v.value.capital < contributed.v) return bad(`Capital cannot be less than already contributed to pools (${contributed.v}).`);
-      await D.prepare(`UPDATE investments SET investor_name=?, phone=?, capital=?, profit_pct=?, loss_pct=?, start_date=?, status=?, note=?,
+      await D.prepare(`UPDATE investments SET investor_name=?, phone=?, capital=?, profit_pct=?, loss_pct=?, profit_basis=?, start_date=?, status=?, note=?,
         updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(v.value.investor_name, v.value.phone, v.value.capital, v.value.profit_pct,
-        v.value.loss_pct, v.value.start_date, v.value.status, v.value.note, invId).run();
+        v.value.loss_pct, v.value.profit_basis, v.value.start_date, v.value.status, v.value.note, invId).run();
       if (v.value.investor_name !== inv.investor_name) {
         await D.batch([
           D.prepare('UPDATE pool_contributions SET contributor_name=? WHERE investment_id=?').bind(v.value.investor_name, invId),

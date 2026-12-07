@@ -208,6 +208,10 @@
       dlg.showModal();
     });
   }
+  function invTerms(x) {
+    const basis = (x.profit_basis || 'own') === 'pool' ? 'mot pool profit er' : 'nijer bhager';
+    return `Profit ${x.profit_pct}% <span class="muted small">(${basis})</span><br>Loss ${x.loss_pct}% <span class="muted small">(taka'r bhager)</span>`;
+  }
   async function viewInvestments() {
     const seg = location.hash.slice(1).split('/');
     if (seg[1] === 'pool' && seg[2]) return viewInvestmentPool(Number(seg[2]));
@@ -215,20 +219,22 @@
     const d = await api('investments');
     const write = canWrite('investments');
     $('#main').innerHTML = `<div class="vroot">
-      <div class="page-head"><div><h1>Investments</h1><p class="muted">Pooled purchase batches. Goods are bought from mixed money, so each pool is funded by investor(s) + own capital. Pool profit/loss is first split by funding %, then the investor profit/loss % applies.</p></div>
+      <div class="page-head"><div><h1>Investments</h1><p class="muted">Investor ar Al Hadaf er taka eksathe ekta pool e. Profit hole chukti onujayi bhag, loss hole jar jotota taka totota loss (Mudaraba/Musharakah).</p></div>
       <div class="head-tools noprint">${write ? '<button class="btn" id="invSync">Sync allocations</button><button class="btn" id="invNewInvestor">+ Investor</button><button class="btn primary" id="invNewPool">+ Purchase pool</button>' : ''}</div></div>
-      <section class="card"><h2>How the pooled calculation works</h2>
-        <p>Example: investor ${money(150000)} + own capital ${money(250000)} = ${money(400000)} pool. Investor funding = 37.5%.
-        If that pool makes ${money(40000)} net profit, investor-attributable profit is ${money(15000)}; at 25% profit share the investor gets <b>${money(3750)}</b>.
-        If the attributable part is a loss, the investor loss % (for example 100%) applies to that attributable loss.
-        Money contributed later does not share profit from before its contribution date.</p>
-        <p class="muted small">${esc(d.formula)} Lots are a sub-ledger only and never change total product stock. FIFO: oldest purchase lot is allocated first.</p>
-        <p class="muted small"><b>Accounts/Cash book:</b> investor contributions post as <b>Investment capital</b> joma by default, so the taka increases the chosen account balance but is not revenue/profit. Own capital does <b>not</b> post by default (already in account / do not post again) — turn it on only if new own money enters. Payouts post as khoroch by default. Editing or deleting here updates/deletes the linked Cash book entry; do not enter the same money again manually in Accounts.</p></section>
+      <section class="card"><h2>Hisab kivabe hoy</h2>
+        <p><b>Udahoron:</b> investor ${money(150000)} + Al Hadaf er nijer ${money(250000)} = pool ${money(400000)}. Investor er taka 37.5%, Al Hadaf er 62.5%.</p>
+        <div class="tbl-scroll"><table class="tbl"><thead><tr><th></th><th class="r">Pool</th><th class="r">Investor</th><th class="r">Al Hadaf</th></tr></thead><tbody>
+          <tr><td><b>Profit hole</b><br><span class="muted small">Chukti: mot profit er 25% investor er</span></td><td class="r">${money(40000)}</td><td class="r"><b>${money(10000)}</b></td><td class="r"><b>${money(30000)}</b></td></tr>
+          <tr><td><b>Loss hole</b><br><span class="muted small">Taka'r anupate: investor 37.5%, Al Hadaf 62.5%</span></td><td class="r">−${money(40000)}</td><td class="r"><b>−${money(15000)}</b></td><td class="r"><b>−${money(25000)}</b></td></tr>
+        </tbody></table></div>
+        <p class="muted small">Shoriyot er niyom: profit er % chukti onujayi thik kora jai (ashol profit er %, fixed taka na). Loss shudhu taka'r anupate: investor tar taka'r bhager loss nei, Al Hadaf nijer taka'r bhager loss ar sathe kosto/time/mehnot. Pore jog hoa taka ager profit/loss e bhag pai na.</p>
+        <p class="muted small"><b>Pool profit</b> = delivered order er bikri − maal er kena dam (lot) − courier − COD fee − pool er khoroch. Return parcel e shudhu courier khoroch. Lot dile product stock bodlay na; purono lot age bikri hoy (FIFO).</p>
+        <p class="muted small"><b>Accounts/Cash book:</b> investor er taka <b>Investment capital</b> joma hishebe post hoy (account e taka barbe, kintu eta profit/bikri na). Al Hadaf er nijer capital default e post hoy na (taka already account e ache). Payout khoroch hishebe post hoy. Ekhane edit/delete korle Cash book er entry o bodlabe; Accounts e abar hate entry diben na.</p></section>
       <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Investors</h2></div>
         ${d.investments.length ? `<div class="tbl-scroll"><table class="tbl"><thead><tr><th>Investor</th><th class="r">Capital</th><th class="r">In pools</th><th class="r">Unallocated</th><th>Terms</th><th class="r">Attributable net</th><th class="r">Profit due</th><th class="r">Loss borne</th><th></th></tr></thead><tbody>
         ${d.investments.map(i => `<tr><td><b>${esc(i.investor_name)}</b><br><span class="muted small">${esc(i.phone || '')} · from ${esc(i.start_date)} ${invStatus(i.status)}</span></td>
           <td class="r">${money(i.capital)}</td><td class="r">${money(i.summary.contributedToPools)}</td><td class="r">${money(i.summary.unallocatedCapital)}</td>
-          <td>Profit ${i.profit_pct}%<br>Loss ${i.loss_pct}%</td><td class="r">${invSigned(i.summary.attributableNet)}</td>
+          <td>${invTerms(i)}</td><td class="r">${invSigned(i.summary.attributableNet)}</td>
           <td class="r"><b>${money(i.summary.profitDue)}</b></td><td class="r">${money(i.summary.lossBorne)}</td>
           <td class="r noprint">${write ? `<button class="btn ghost sm" data-inv-edit="${i.id}">Edit</button> ` : ''}<a class="btn ghost sm" href="#investments/investor/${i.id}">Statement</a></td></tr>`).join('')}</tbody></table></div>`
         : '<p class="empty">No investor yet. Add an investor first, then create a purchase pool.</p>'}</section>
@@ -261,7 +267,10 @@
       <label class="field"><span>Capital (BDT)</span><input name="capital" type="number" min="1" step="1" required value="${inv ? inv.capital : ''}"></label>
       <label class="field"><span>Start date</span><input name="start_date" type="date" required value="${inv ? inv.start_date : invToday()}"></label>
       <label class="field"><span>Profit share %</span><input name="profit_pct" type="number" min="0" max="100" step="0.01" required value="${inv ? inv.profit_pct : 25}"></label>
-      <label class="field"><span>Loss share %</span><input name="loss_pct" type="number" min="0" max="100" step="0.01" required value="${inv ? inv.loss_pct : 100}"></label>
+      <label class="field"><span>Profit % kiser upor</span><select name="profit_basis">
+        <option value="pool" ${!inv || inv.profit_basis === 'pool' ? 'selected' : ''}>Mot pool profit er % (40,000 profit e 25% = 10,000)</option>
+        <option value="own" ${inv && (inv.profit_basis || 'own') === 'own' ? 'selected' : ''}>Investor er taka'r bhager % (37.5% er 25% = 3,750)</option></select></label>
+      <label class="field"><span>Loss share % (taka'r bhager)</span><input name="loss_pct" type="number" min="0" max="100" step="0.01" required value="${inv ? inv.loss_pct : 100}"></label>
       <label class="field"><span>Status</span><select name="status">${['active', 'paused', 'closed'].map(s => `<option ${inv && inv.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label></div>
       <label class="field"><span>Note</span><textarea name="note" rows="2">${esc(inv ? inv.note : '')}</textarea></label>
       <div class="row-btns"><button class="btn primary" type="submit">Save investor</button>${inv ? '<button class="btn ghost" type="button" id="invDelInvestor">Delete</button>' : ''}</div></form>`);
@@ -376,7 +385,7 @@
         <h3>Funding attribution</h3><div class="tbl-scroll"><table class="tbl"><thead><tr><th>Contributor</th><th>Date</th><th class="r">Contribution</th><th class="r">Funding %</th><th class="r">Attributable net</th><th>Terms</th><th class="r">Share</th><th class="r">Settled</th><th class="r">Unsettled</th></tr></thead><tbody>
         ${p.contributions.map(c => `<tr><td><b>${esc(c.contributor_name)}</b><br><span class="muted small">${c.source_type === 'own' ? 'Own capital' : 'Investor'} · ${c.days_in_pool} days in pool</span><br>${invPostStatus(c)}</td><td>${esc(c.contribution_date)}</td>
           <td class="r">${money(c.amount)}</td><td class="r">${c.funding_pct}%</td><td class="r">${invSigned(c.attributable_net)}</td>
-          <td>${c.source_type === 'investor' ? `Profit ${c.profit_pct}%<br>Loss ${c.loss_pct}%` : 'Own share'}</td>
+          <td>${c.source_type === 'investor' ? invTerms(c) : 'Al Hadaf: baki profit / nijer bhager loss'}</td>
           <td class="r"><b>${invSigned(c.share_amount)}</b></td><td class="r">${invSigned(c.settled_share)}</td><td class="r">${invSigned(c.unsettled_share)}</td></tr>`).join('')}
         </tbody></table></div></section>
       <section class="card flush"><div class="card-head" style="padding:18px 18px 0"><h2>Purchase lots by product code + size</h2>${write ? '<button class="btn primary sm noprint" id="invAddLot">+ Lot</button>' : ''}</div>
@@ -502,7 +511,7 @@
     const i = d.investment, s = i.summary, write = canWrite('investments');
     $('#main').innerHTML = `<div class="vroot">
       <div class="page-head"><div><p><a href="#investments">← Investments</a></p><h1>${esc(i.investor_name)}</h1>
-      <p class="muted">${esc(i.phone || '')} · from ${esc(i.start_date)} · profit ${i.profit_pct}% · loss ${i.loss_pct}% ${invStatus(i.status)}</p></div>
+      <p class="muted">${esc(i.phone || '')} · from ${esc(i.start_date)} · profit ${i.profit_pct}% ${(i.profit_basis || 'own') === 'pool' ? 'mot pool profit er' : 'nijer bhager'} · loss ${i.loss_pct}% taka'r bhager ${invStatus(i.status)}</p></div>
       <div class="head-tools noprint">${write ? '<button class="btn" id="invEditInvestor">Edit investor</button><button class="btn" id="invAddPayout">+ Payout</button>' : ''}<button class="btn primary" onclick="window.print()">Print statement</button></div></div>
       <div class="kpis">
         <div class="kpi"><span>Capital</span><strong>${money(s.capital)}</strong><small>In pools ${money(s.contributedToPools)} · unallocated ${money(s.unallocatedCapital)}</small></div>

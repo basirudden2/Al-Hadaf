@@ -432,4 +432,34 @@ await call('/api/admin/investments/sync', 'POST', {});
 data = await call('/api/admin/investments');
 assert.deepEqual(data.pools.find(p => p.id === poolR.id).allocations.map(a => a.order_no).sort(), ['R-A', 'R-B', 'R-C', 'R-D', 'R-E']);
 
+// Audit: investment checks.
+let ck = await call('/api/admin/checkup');
+let invItems = ck.items.filter(i => i.area === 'investments');
+assert.ok(invItems.every(i => i.title && i.fix), 'investment audit items have a title and a fix');
+// An order for a range code that is not allocated yet is flagged, and the fix syncs it.
+await call(`/api/admin/investments/pools/${poolR.id}/lots/${lowLot.id}`, 'PUT', { lot_type: 'range', lot_name: 'Low range', codes: 'AH-R1, AH-R2', qty: 6, unit_cost: 1500, purchase_date: '2026-04-01' });
+await call('/api/admin/investments/sync', 'POST', {});
+orderCode('R-F', '2026-04-10', 'AH-R2', r2XL, 'XL/60', 1, 3000);
+ck = await call('/api/admin/checkup');
+const notCounted = ck.items.find(i => i.area === 'investments' && i.fixKey === 'inv-sync');
+assert.ok(notCounted && /R-F/.test(notCounted.detail), 'unallocated pool order is flagged');
+await call('/api/admin/checkup', 'POST', { key: 'inv-sync' });
+ck = await call('/api/admin/checkup');
+assert.ok(!ck.items.some(i => i.fixKey === 'inv-sync'), 'after sync the flag is gone');
+// An investment Cash book entry with no record behind it is an error.
+const catId = one("SELECT id FROM acc_categories WHERE name='Investment capital'").id;
+const orphanId = Number(sql(`INSERT INTO acc_entries (day, type, category_id, amount, account_id, ref, source) VALUES ('2026-04-10','in',?,5000,?,'INV-CONTRIB-99999','investment')`, catId, cashAcc).lastInsertRowid);
+ck = await call('/api/admin/checkup');
+const orphan = ck.items.find(i => i.area === 'investments' && /no investment record/.test(i.title));
+assert.ok(orphan && orphan.level === 'error' && orphan.entries.includes(orphanId), 'orphan investment entry flagged');
+sql('DELETE FROM acc_entries WHERE id=?', orphanId);
+// Investor money not posted to Cash book is flagged.
+assert.ok(ck.items.some(i => i.area === 'investments' && /Investor R .*not in the Cash book/.test(i.title)), 'unposted investor money flagged');
+// Accounts overview: investor capital shown apart from joma.
+const ov = await call('/api/admin/acc/overview?from=2026-01-01&to=2026-01-31');
+assert.equal(ov.periodInvestIn, one("SELECT SUM(amount) AS v FROM acc_entries WHERE source='investment' AND type='in' AND day BETWEEN '2026-01-01' AND '2026-01-31'").v, 'investor capital is split out of joma');
+assert.ok(ov.periodInvestIn > 0);
+assert.ok(ov.periodIn >= ov.periodInvestIn);
+
+if (process.env.SHOW_AUDIT) console.log(JSON.stringify(ck.items.filter(i => i.area === 'investments').map(i => [i.level, i.title]), null, 1));
 console.log('investment pool tests passed');

@@ -26,6 +26,10 @@
   let orderChannel = '', orderDue = false;
   const CH = { website: 'Website', shop: 'Shop', facebook: 'Facebook', whatsapp: 'WhatsApp', phone: 'Phone', other: 'Other' };
   const dueOf = o => o.delivery_mode === 'handover' && o.status !== 'cancelled' ? Math.max(0, o.total - (o.paid_amount || 0)) : 0;
+  // Courier order not delivered yet: the courier collects this from the customer (COD).
+  const codOf = o => (o.delivery_mode || 'courier') !== 'handover' && !['delivered', 'cancelled'].includes(o.status) && !o.paid
+    && (o.payment === 'cod' || (o.channel || 'website') !== 'website')
+    ? Math.max(0, o.total - ((o.channel || 'website') !== 'website' ? (o.paid_amount || 0) : 0)) : 0;
   let categories = [], products = [], orderFilter = '', orderQuery = '', orderFrom = '', orderTo = '', orderCustom = false, lastOrders = [];
   let viewTimer = null;
   let integ = { steadfast: false, sms: false, bkash: false, bdcourier: false };
@@ -714,7 +718,7 @@
         <section class="card"><h2>Compared with last month</h2><p class="muted small">1st to today, against the same days last month</p>
           <div class="mom"><div><span>Sales</span><b>${money(d.mom.revenue)}</b>${d.mom.revenuePct == null ? '' : `<em class="${d.mom.revenuePct >= 0 ? 'up' : 'down'}">${d.mom.revenuePct >= 0 ? '▲' : '▼'} ${Math.abs(d.mom.revenuePct)}%</em>`}</div>
           <div><span>Orders</span><b>${d.mom.orders}</b>${d.mom.ordersPct == null ? '' : `<em class="${d.mom.ordersPct >= 0 ? 'up' : 'down'}">${d.mom.ordersPct >= 0 ? '▲' : '▼'} ${Math.abs(d.mom.ordersPct)}%</em>`}</div></div></section>
-        <section class="card"><div class="card-head"><h2>Due from customers</h2><a class="link" href="#orders" id="dueLink">See all</a></div><p class="goal-num"><b class="${d.dueTotal.v ? 'down' : ''}">${money(d.dueTotal.v)}</b></p><p class="muted small">${d.dueTotal.n} sale${d.dueTotal.n === 1 ? '' : 's'} not fully paid</p></section>
+        <section class="card"><div class="card-head"><h2>Due from customers</h2><a class="link" href="#orders" id="dueLink">See all</a></div><p class="goal-num"><b class="${d.dueTotal.v ? 'down' : ''}">${money(d.dueTotal.v)}</b></p><p class="muted small">${d.dueTotal.n} sale${d.dueTotal.n === 1 ? '' : 's'} not fully paid (hate-hate bikri)</p>${d.codPending && d.codPending.n ? `<p class="muted small">Courier e COD baki: <b>${money(d.codPending.v)}</b> (${d.codPending.n} order, delivery hole ashbe)</p>` : ''}</section>
       </div>
       <div class="dash-top glance">
         <a class="card kpi-link" href="#courier"><h2>Courier this month</h2><p class="goal-num"><b>${money(d.courierMonth.cost)}</b></p><p class="muted small">${d.courierMonth.n} parcels · customers paid ${money(d.courierMonth.charged)} · <b class="${d.courierMonth.shopPaid ? 'down' : ''}">shop paid ${money(d.courierMonth.shopPaid)}</b>${d.courierMonth.free ? ` · ${d.courierMonth.free} free delivery` : ''}</p></a>
@@ -924,7 +928,7 @@
         <div class="o-main"><strong>${esc(o.order_no)}${hasCustom ? ' <b class="tag">Custom</b>' : ''} <b class="chtag ch-${esc(o.channel || 'website')}">${CH[o.channel || 'website'] || o.channel}</b></strong><span class="muted">${fmtWhen(o.created_at)}${o.sold_by && o.channel !== 'website' ? ' · ' + esc(o.sold_by) : ''}</span></div>
         <div class="o-cust">${esc(o.name)}<span class="muted">${esc(phone)} ${histChip(o.history)}</span></div>
         <div class="o-total">${money(o.total)}<span class="muted">${o.payment === 'bkash_online' ? (o.paid ? '<b class="paid">bKash paid</b>' : 'bKash, not paid yet') : o.payment === 'bkash' ? 'bKash/Nagad' : 'COD'}</span></div>
-        <span class="badge st-${o.status}">${o.status === 'cancelled' && o.cancel_type === 'returned' ? 'Returned' : stLabel(o.status)}</span>${dueOf(o) ? `<span class="duetag">Due ${money(dueOf(o))}</span>` : ''}
+        <span class="badge st-${o.status}">${o.status === 'cancelled' && o.cancel_type === 'returned' ? 'Returned' : stLabel(o.status)}</span>${dueOf(o) ? `<span class="duetag">Due ${money(dueOf(o))}</span>` : codOf(o) ? `<span class="duetag" title="Courier delivery-r somoy customer theke tulbe">COD baki ${money(codOf(o))}</span>` : ''}
       </summary>
       <div class="o-body">
         <div class="o-cols">

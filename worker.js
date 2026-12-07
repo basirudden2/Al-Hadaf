@@ -3414,13 +3414,18 @@ async function dashExtras(env) {
   const pm = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
   const pmSame = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, Math.min(dom, new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)).getUTCDate()))).toISOString().slice(0, 10);
   const daysInMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
-  const [goals, todayCh, monthNow, monthPrev, due, topC, fu] = await Promise.all([
+  const [goals, todayCh, monthNow, monthPrev, due, topC, codPending, fu] = await Promise.all([
     getGoals(env),
     D.prepare(`SELECT COALESCE(channel, 'website') AS ch, COUNT(*) AS n, COALESCE(SUM(total), 0) AS v FROM orders WHERE status != 'cancelled' AND ${BD} = ? GROUP BY ch`).bind(today).all(),
     D.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(total), 0) AS v FROM orders WHERE status != 'cancelled' AND ${BD} BETWEEN ? AND ?`).bind(m0, today).first(),
     D.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(total), 0) AS v FROM orders WHERE status != 'cancelled' AND ${BD} BETWEEN ? AND ?`).bind(pm, pmSame).first(),
     D.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(total - paid_amount), 0) AS v FROM orders WHERE delivery_mode = 'handover' AND status != 'cancelled' AND total > paid_amount").first(),
     D.prepare(`SELECT substr(phone, -11) AS phone, MAX(name) AS name, COUNT(*) AS n, SUM(total) AS v FROM orders WHERE status != 'cancelled' AND phone != '' AND ${BD} BETWEEN ? AND ? GROUP BY substr(phone, -11) ORDER BY v DESC LIMIT 5`).bind(m0, today).all(),
+    // Courier orders not delivered yet: the courier collects this COD from the customer.
+    D.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(total - CASE WHEN COALESCE(channel, 'website') != 'website' THEN COALESCE(paid_amount, 0) ELSE 0 END), 0) AS v FROM orders
+      WHERE COALESCE(delivery_mode, 'courier') != 'handover' AND status NOT IN ('delivered', 'cancelled') AND COALESCE(paid, 0) = 0
+      AND (payment = 'cod' OR COALESCE(channel, 'website') != 'website')
+      AND total > CASE WHEN COALESCE(channel, 'website') != 'website' THEN COALESCE(paid_amount, 0) ELSE 0 END`).first(),
     D.prepare("SELECT n.phone, n.follow_up, n.follow_note, (SELECT MAX(name) FROM orders WHERE substr(phone, -11) = n.phone) AS name FROM customer_notes n WHERE n.follow_up != '' AND n.follow_up <= ? ORDER BY n.follow_up LIMIT 20").bind(today).all()
   ]);
   const pctChange = (a, b) => b ? Math.round((a - b) / b * 100) : null;
@@ -3434,7 +3439,7 @@ async function dashExtras(env) {
     goal: { target: goals.month_target || 0, sold: monthNow.v, daysLeft: daysInMonth - dom, perDay: goals.month_target > monthNow.v ? Math.ceil((goals.month_target - monthNow.v) / Math.max(1, daysInMonth - dom + 1)) : 0 },
     todayChannels: todayCh.results.map(r => ({ ...r, label: CHANNELS[r.ch] || r.ch })),
     mom: { orders: monthNow.n, revenue: monthNow.v, prevOrders: monthPrev.n, prevRevenue: monthPrev.v, ordersPct: pctChange(monthNow.n, monthPrev.n), revenuePct: pctChange(monthNow.v, monthPrev.v) },
-    dueTotal: { n: due.n, v: due.v }, topCustomers: topC.results, followUps: fu.results,
+    dueTotal: { n: due.n, v: due.v }, codPending: { n: codPending.n, v: codPending.v }, topCustomers: topC.results, followUps: fu.results,
     courierMonth: courier, stockValue: { goods: Math.round(sv.v), retail: Math.round(sv.retail), pcs: sv.pcs, fabric: Math.round(fv.v), gaj: fv.gaj },
     channelsMonth: chMonth.map(r => ({ ...r, label: CHANNELS[r.ch] || r.ch }))
   };

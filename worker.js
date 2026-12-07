@@ -2236,7 +2236,7 @@ async function accOverview(env, from, to) {
   const today = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
   to = ok(to) ? to : today; from = ok(from) ? from : today.slice(0, 8) + '01';
   const y0 = new Date(Date.UTC(Number(to.slice(0, 4)), Number(to.slice(5, 7)) - 12, 1)).toISOString().slice(0, 10);
-  const [bal, period, cats, months, recent, parts, pr, split] = await Promise.all([
+  const [bal, period, cats, months, recent, parts, pr, split, allOut] = await Promise.all([
     balances(env),
     D.prepare(`SELECT COALESCE(SUM(CASE WHEN type = 'in' THEN amount END), 0) AS inn, COALESCE(SUM(CASE WHEN type = 'out' THEN amount END), 0) AS outt, COUNT(*) AS n FROM acc_entries WHERE day BETWEEN ? AND ?`).bind(from, to).first(),
     D.prepare(`SELECT c.name, c.kind, c.type, SUM(e.amount) AS v FROM acc_entries e JOIN acc_categories c ON c.id = e.category_id WHERE e.day BETWEEN ? AND ? GROUP BY c.id ORDER BY v DESC`).bind(from, to).all(),
@@ -2250,13 +2250,24 @@ async function accOverview(env, from, to) {
         COALESCE(SUM(CASE WHEN e.type = 'in' AND e.source = 'investment' THEN e.amount END), 0) AS invest_in,
         COALESCE(SUM(CASE WHEN e.type = 'in' AND c.kind = 'capital' AND COALESCE(e.source, '') != 'investment' THEN e.amount END), 0) AS share_in,
         COALESCE(SUM(CASE WHEN e.type = 'out' AND e.source = 'investment' AND c.kind = 'payout' THEN e.amount END), 0) AS invest_payout
-      FROM acc_entries e LEFT JOIN acc_categories c ON c.id = e.category_id WHERE e.day BETWEEN ? AND ?`).bind(from, to).first()
+      FROM acc_entries e LEFT JOIN acc_categories c ON c.id = e.category_id WHERE e.day BETWEEN ? AND ?`).bind(from, to).first(),
+    // All khoroch since the start, by kind (transfers are not khoroch).
+    D.prepare(`SELECT COALESCE(c.kind, 'expense') AS kind, COALESCE(e.source, '') = 'investment' AS inv, COUNT(*) AS n, MIN(e.day) AS first, SUM(e.amount) AS v
+      FROM acc_entries e LEFT JOIN acc_categories c ON c.id = e.category_id WHERE e.type = 'out' GROUP BY 1, 2`).all()
   ]);
+  const outBy = k => allOut.results.filter(r => r.kind === k).reduce((t, r) => t + r.v, 0);
+  const totalOut = {
+    all: allOut.results.reduce((t, r) => t + r.v, 0), n: allOut.results.reduce((t, r) => t + r.n, 0),
+    since: allOut.results.map(r => r.first).filter(Boolean).sort()[0] || null,
+    goods: outBy('stock'), machine: outBy('asset'), running: outBy('expense') + outBy('courier'),
+    investorPayout: allOut.results.filter(r => r.kind === 'payout' && r.inv).reduce((t, r) => t + r.v, 0),
+    partnerPayout: allOut.results.filter(r => r.kind === 'payout' && !r.inv).reduce((t, r) => t + r.v, 0),
+    loan: outBy('loan_repay') };
   const stockBought = cats.results.filter(c => c.kind === 'stock').reduce((t, c) => t + c.v, 0);
   return { from, to, accounts: bal, cashNow: bal.filter(a => a.kind !== 'courier' && a.active).reduce((t, a) => t + a.balance, 0),
     courierDue: bal.filter(a => a.kind === 'courier').reduce((t, a) => t + a.balance, 0),
     periodIn: period.inn, periodOut: period.outt, entries: period.n,
-    periodInvestIn: split.invest_in, periodShareIn: split.share_in, periodInvestPayout: split.invest_payout, categories: cats.results, months: months.results, recent: recent.results,
+    totalOut, periodInvestIn: split.invest_in, periodShareIn: split.share_in, periodInvestPayout: split.invest_payout, categories: cats.results, months: months.results, recent: recent.results,
     stockBought, profit: { net: pr.net, revenue: pr.revenue, margin: pr.margin, missing: pr.missing, old: pr.oldPart, new: pr.newPart, cut: pr.cut }, ...parts };
 }
 

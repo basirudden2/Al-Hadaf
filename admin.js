@@ -2213,6 +2213,14 @@
         <div class="kpi"><span>Khoroch</span><strong class="down">${tk(d.periodOut - (d.periodInvestPayout || 0))}</strong><small>stock bought ${tk(d.stockBought)}${d.periodInvestPayout ? ` · investor payout alada ${tk(d.periodInvestPayout)}` : ''}</small></div>
         <a class="kpi kpi-link" href="#reports"><span>Net profit</span><strong class="${d.profit.net < 0 ? 'neg' : ''}">${tk(d.profit.net)}</strong><small>${d.profit.old ? `old rule up to ${shortDay(d.profit.old.to)}` : `${d.profit.margin}% margin`}${d.profit.missing ? ` · <em class="down">${d.profit.missing} without cost</em>` : ''}</small></a>
       </div>
+      ${d.totalOut ? `<section class="card"><div class="card-head"><h2>Mot khoroch, shuru theke${d.totalOut.since ? ` (${esc(d.totalOut.since)} theke)` : ''}</h2><a class="link" href="#accounts/book">Cash book</a></div>
+        <p class="goal-num"><b class="down">${tk(d.totalOut.all)}</b> <span class="muted small">${d.totalOut.n} entries · transfer dhora hoy nai</span></p>
+        <div class="kpis" style="margin:0">
+          <div class="kpi"><span>Jubbar maal</span><strong>${tk(d.totalOut.goods)}</strong><small>kapor, suta, button, accessories</small></div>
+          <div class="kpi"><span>Machine o jontro</span><strong>${tk(d.totalOut.machine)}</strong><small>thake, bar bar kaje lage</small></div>
+          <div class="kpi"><span>Chalanor khoroch</span><strong>${tk(d.totalOut.running)}</strong><small>bhara, packaging, courier, onnanno</small></div>
+          <div class="kpi"><span>Profit / payout dewa</span><strong>${tk(d.totalOut.investorPayout + d.totalOut.partnerPayout + d.totalOut.loan)}</strong><small>investor ${tk(d.totalOut.investorPayout)} · shareholder ${tk(d.totalOut.partnerPayout)}${d.totalOut.loan ? ` · loan ${tk(d.totalOut.loan)}` : ''}</small></div>
+        </div></section>` : ''}
       <div class="acc-cards">${d.accounts.filter(a => a.active).map(a => `<a class="acard ak-${a.kind}" href="#accounts/book" data-acc="${a.id}"><span>${esc(a.name)}</span><strong class="${a.balance < 0 ? 'neg' : ''}">${tk(a.balance)}</strong></a>`).join('')}</div>
       <div class="dash-grid"><div class="dash-col">
         <section class="card"><div class="card-head"><h2>Joma and khoroch, last 12 months</h2><span class="muted small"><i class="lg lg-in"></i> Joma <i class="lg lg-out"></i> Khoroch</span></div>${monthBars(d.months)}</section>

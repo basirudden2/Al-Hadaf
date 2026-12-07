@@ -551,5 +551,25 @@ assert.equal(one('SELECT order_no FROM orders ORDER BY id DESC LIMIT 1').order_n
 const searchOld = await call('/api/admin/orders?q=' + encodeURIComponent(oneOld.order_no));
 assert.ok(searchOld.orders.some(o => o.id === oneOld.id), 'search by old number still finds the order');
 
+// New sale types: hand cash, courier COD (with advance), courier prepaid, baki.
+const saleMeta = await call('/api/admin/sales/meta');
+assert.ok(saleMeta.deliveryRates && 'inside' in saleMeta.deliveryRates, 'sale form gets delivery charges');
+assert.ok(saleMeta.products.find(x => x.code === 'AH-MTO').mto, 'sale form knows made-to-order');
+const mkSale = async b => (await callRaw('/api/admin/sales', 'POST', { channel: 'facebook', name: 'Type Test', phone: '01744444444', items: [{ sizeId: mtoM, qty: 1, price: 2000 }], ...b }));
+const sHand = await mkSale({ delivery_mode: 'handover', payments: [{ account_id: cashAcc, amount: 2000 }] });
+assert.ok(sHand.ok && sHand.data.due === 0);
+assert.equal(one('SELECT status FROM orders WHERE order_no=?', sHand.data.orderNo).status, 'delivered');
+const sCod = await mkSale({ delivery_mode: 'courier', due_from: 'courier', address: 'House 1, Dhaka', area: 'inside', delivery: 80, payments: [{ account_id: bkashAcc, amount: 80 }] });
+assert.ok(sCod.ok, JSON.stringify(sCod.data));
+let oc = one('SELECT * FROM orders WHERE order_no=?', sCod.data.orderNo);
+assert.deepEqual([oc.status, oc.delivery_mode, oc.paid_amount, oc.total], ['confirmed', 'courier', 80, 2080], 'COD keeps advance, courier collects the rest');
+assert.equal(one("SELECT SUM(amount) AS v FROM acc_entries WHERE ref=?", sCod.data.orderNo).v, 80, 'only the advance is in the cash book');
+const sPre = await mkSale({ delivery_mode: 'courier', due_from: 'courier', address: 'House 1, Dhaka', area: 'inside', delivery: 80, payments: [{ account_id: bkashAcc, amount: 2080 }] });
+oc = one('SELECT * FROM orders WHERE order_no=?', sPre.data.orderNo);
+assert.deepEqual([oc.status, oc.paid_amount, oc.payment], ['confirmed', 2080, 'bkash'], 'prepaid courier sale');
+const sDue = await mkSale({ delivery_mode: 'handover', payments: [] });
+assert.ok(sDue.ok && sDue.data.due === 2000, 'baki sale');
+assert.equal(one('SELECT status FROM orders WHERE order_no=?', sDue.data.orderNo).status, 'delivered');
+
 if (process.env.SHOW_AUDIT) console.log(JSON.stringify(ck.items.filter(i => i.area === 'investments').map(i => [i.level, i.title]), null, 1));
 console.log('investment pool tests passed');

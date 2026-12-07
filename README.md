@@ -33,6 +33,8 @@ Example: investor BDT 150,000 + own capital BDT 250,000 = BDT 400,000 pool (inve
 
 Own capital's share = its funding-% part + whatever the investor terms leave, so all shares add up to pool net.
 
+**Audit › Investments** checks: investor capital vs pools, investor money not in the Cash book, missing/mismatched linked Cash book entries, investment entries with no record behind them, pools with no lot, goods cost above pool money, range codes not in Products or shared by two pools, used-up lots, unsettled profit older than 35 days, overpaid investors, profit % above 100% of pool, and pool orders not yet allocated (one-click Sync allocations). Accounts › Overview shows investor/shareholder capital apart from joma and investor payouts apart from khoroch; the Dashboard has an Investment card.
+
 Permissions: Super admin/Admin/Accountant can read and write; View only can read; Order staff has no access. Investment changes are written to the Activity log and included in backup.
 
 Local test (in-memory database only, no live DB/credentials): `node tests/investments.test.mjs`.

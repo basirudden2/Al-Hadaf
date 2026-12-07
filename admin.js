@@ -610,7 +610,7 @@
   // অর্ডার, Cash book, কুরিয়ার, স্টক আর সেটিংস মিলিয়ে দেখে কোথায় ভুল আছে বলে দেয়
   let ckFilter = 'all';
   function setAuditBadge(c) { const b = $('#bAudit'); if (!b || !c) return; const n = c.error + c.warn; b.textContent = n; b.hidden = !n; b.classList.toggle('err', c.error > 0); }
-  const CK_AREA = { money: 'Orders and money', orders: 'Orders', courier: 'Courier', cashbook: 'Cash book', shareholders: 'Shareholders', stock: 'Stock and costs', settings: 'Settings' };
+  const CK_AREA = { money: 'Orders and money', orders: 'Orders', courier: 'Courier', cashbook: 'Cash book', shareholders: 'Shareholders', investments: 'Investments', stock: 'Stock and costs', settings: 'Settings' };
   const CK_PAGE = { 'accounts/settings': 'Open Accounts settings', 'accounts/partners': 'Open Shareholders', 'accounts/book': 'Open Cash book', products: 'Open Products', custom: 'Open Tailoring' };
   const CK_LV = { error: ['Must fix', 'The numbers are wrong until this is fixed'], warn: ['Check', 'May be wrong, worth a look'], info: ['Notes', 'Good to know, nothing is broken'] };
   async function viewCheckup() {
@@ -622,7 +622,7 @@
     const item = i => `<article class="ck-item lv-${i.level}">
         <span class="ck-lv">${CK_LV[i.level][0]}</span>
         <div class="ck-main"><h3>${esc(i.title)}</h3><p>${esc(i.detail)}</p><p class="ck-how"><b>How to fix:</b> ${esc(i.fix)}</p>
-        <div class="ck-acts">${i.order ? `<a class="btn ghost sm" href="#orders" data-q="${esc(i.order)}">Open order ${esc(i.order)}</a>` : ''}${(i.entries || []).slice(0, 8).map(id => `<button type="button" class="btn ghost sm" data-tx="${id}">Open TX-${id}</button>`).join('')}${(i.entries || []).length > 8 ? `<span class="muted small">+${i.entries.length - 8} more</span>` : ''}${i.page ? `<a class="btn ghost sm" href="#${esc(i.page)}">${CK_PAGE[i.page] || 'Open page'}</a>` : ''}${i.fixKey && canFix ? `<button type="button" class="btn primary sm" data-fix="${esc(i.fixKey)}" data-label="${esc(i.fixLabel || 'Fix now')}">${esc(i.fixLabel || 'Fix now')}</button>` : ''}</div></div></article>`;
+        <div class="ck-acts">${i.order ? `<a class="btn ghost sm" href="#orders" data-q="${esc(i.order)}">Open order ${esc(i.order)}</a>` : ''}${(i.entries || []).slice(0, 8).map(id => `<button type="button" class="btn ghost sm" data-tx="${id}">Open TX-${id}</button>`).join('')}${(i.entries || []).length > 8 ? `<span class="muted small">+${i.entries.length - 8} more</span>` : ''}${i.page ? `<a class="btn ghost sm" href="#${esc(i.page)}">${CK_PAGE[i.page] || (i.page.startsWith('investments') ? 'Open Investments' : 'Open page')}</a>` : ''}${i.fixKey && canFix ? `<button type="button" class="btn primary sm" data-fix="${esc(i.fixKey)}" data-label="${esc(i.fixLabel || 'Fix now')}">${esc(i.fixLabel || 'Fix now')}</button>` : ''}</div></div></article>`;
     $('#main').innerHTML = `<div class="vroot">
       <div class="page-head"><div><h1>Audit</h1><p class="muted">Checks that orders, the cash book, courier costs, stock and settings agree with each other. Checked ${ago(d.ranAt.slice(0, 19).replace('T', ' '))}.</p></div><button class="btn primary" id="ckRun">Run again</button></div>
       <div class="ck-sum">${['error', 'warn', 'info'].map(l => `<button type="button" class="ck-tile lv-${l}" data-ckf="${l}" aria-pressed="${ckFilter === l}"><b>${d.count[l]}</b><span>${CK_LV[l][0]}</span><small>${CK_LV[l][1]}</small></button>`).join('')}</div>
@@ -673,6 +673,7 @@
         <div class="kpi"><span>Last 30 days</span><strong>${money(d.month.rev)}</strong><small>${plural(d.month.n, 'order')}</small></div>
         <a class="kpi kpi-link" href="#reports"><span>Profit this month</span><strong class="${d.monthProfit.net < 0 ? 'neg' : ''}">${money(d.monthProfit.net)}</strong><small>${d.monthProfit.margin}% margin · avg order ${money(aov)}${d.monthProfit.missing ? ` · <em class="down">${d.monthProfit.missing} without cost</em>` : ''}</small></a>
       </div>
+      ${canRead('investments') ? '<div id="invDash"></div>' : ''}
       ${canRead('checkup') ? '<a class="card ck-dash" href="#checkup" id="ckDash"><i class="ck-dot"></i><span><b>Audit</b><span class="muted block" id="ckDashTxt">Checking orders and accounts…</span></span><span class="ck-go">Open audit</span></a>' : ''}
       <div class="dash-top">
         <section class="card goal-card"><div class="card-head"><h2>This month’s target</h2>${canWrite('goals') ? '<button class="text-btn" id="setGoal">Set target</button>' : ''}</div>
@@ -716,6 +717,22 @@
   }
 
   function bindDash() {
+    if ($('#invDash')) api('investments').then(v => {
+      const el = $('#invDash'); if (!el || (!v.investments.length && !v.pools.length)) return;
+      const open = v.pools.filter(p => p.status !== 'closed');
+      const sum = k => open.reduce((t, p) => t + (p.summary[k] || 0), 0);
+      const investorMoney = open.reduce((t, p) => t + p.contributions.filter(c => c.source_type === 'investor').reduce((a, c) => a + c.amount, 0), 0);
+      const due = v.investments.reduce((t, i) => t + (i.summary.profitDue || 0), 0);
+      const noLot = open.filter(p => !p.lots.length).length;
+      const net = sum('realizedNet');
+      el.innerHTML = `<a class="card kpi-link" href="#investments" style="display:block;margin-bottom:16px"><div class="card-head"><h2>Investment</h2><span class="link">Open</span></div>
+        <div class="kpis" style="margin:0">
+          <div class="kpi"><span>Pool e mot taka</span><strong>${money(sum('totalFunding'))}</strong><small>investor ${money(investorMoney)} · ${open.length} pool</small></div>
+          <div class="kpi"><span>Maal e khoroch</span><strong>${money(sum('spentOnGoods'))}</strong><small>baki ${money(sum('unspent'))}${noLot ? ` · <em class="down">${noLot} pool e lot nei</em>` : ''}</small></div>
+          <div class="kpi"><span>Pool profit</span><strong class="${net < 0 ? 'neg' : ''}">${invSigned(net)}</strong><small>delivered order theke · settle baki ${invSigned(sum('unsettledNet'))}</small></div>
+          <div class="kpi"><span>Investor ke dite hobe</span><strong>${money(due)}</strong><small>${v.investments.filter(i => i.status === 'active').length} active investor</small></div>
+        </div></a>`;
+    }).catch(() => {});
     if ($('#ckDash')) api('checkup').then(c => {
       const el = $('#ckDash'); if (!el) return;
       setAuditBadge(c.count);
@@ -2163,8 +2180,8 @@
       <div class="kpis kpis-5">
         <div class="kpi kpi-net"><span>Money in hand now</span><strong>${tk(d.cashNow)}</strong><small>Cash + bKash + Nagad + Bank</small></div>
         <div class="kpi"><span>Courier owes you</span><strong>${tk(d.courierDue)}</strong><small>COD collected, not yet paid to you</small></div>
-        <div class="kpi"><span>Joma (${from.slice(5)} to ${to.slice(5)})</span><strong class="up">${tk(d.periodIn)}</strong><small>${d.entries} entries</small></div>
-        <div class="kpi"><span>Khoroch</span><strong class="down">${tk(d.periodOut)}</strong><small>stock bought ${tk(d.stockBought)}</small></div>
+        <div class="kpi"><span>Joma (${from.slice(5)} to ${to.slice(5)})</span><strong class="up">${tk(d.periodIn - (d.periodInvestIn || 0) - (d.periodShareIn || 0))}</strong><small>bikri o onyanno${(d.periodInvestIn || d.periodShareIn) ? ` · <b>capital alada:</b>${d.periodInvestIn ? ` investor ${tk(d.periodInvestIn)}` : ''}${d.periodShareIn ? ` shareholder ${tk(d.periodShareIn)}` : ''} · mot ${tk(d.periodIn)}` : ` · ${d.entries} entries`}</small></div>
+        <div class="kpi"><span>Khoroch</span><strong class="down">${tk(d.periodOut - (d.periodInvestPayout || 0))}</strong><small>stock bought ${tk(d.stockBought)}${d.periodInvestPayout ? ` · investor payout alada ${tk(d.periodInvestPayout)}` : ''}</small></div>
         <a class="kpi kpi-link" href="#reports"><span>Net profit</span><strong class="${d.profit.net < 0 ? 'neg' : ''}">${tk(d.profit.net)}</strong><small>${d.profit.old ? `old rule up to ${shortDay(d.profit.old.to)}` : `${d.profit.margin}% margin`}${d.profit.missing ? ` · <em class="down">${d.profit.missing} without cost</em>` : ''}</small></a>
       </div>
       <div class="acc-cards">${d.accounts.filter(a => a.active).map(a => `<a class="acard ak-${a.kind}" href="#accounts/book" data-acc="${a.id}"><span>${esc(a.name)}</span><strong class="${a.balance < 0 ? 'neg' : ''}">${tk(a.balance)}</strong></a>`).join('')}</div>

@@ -2236,7 +2236,7 @@ async function accOverview(env, from, to) {
   const today = new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
   to = ok(to) ? to : today; from = ok(from) ? from : today.slice(0, 8) + '01';
   const y0 = new Date(Date.UTC(Number(to.slice(0, 4)), Number(to.slice(5, 7)) - 12, 1)).toISOString().slice(0, 10);
-  const [bal, period, cats, months, recent, parts, pr] = await Promise.all([
+  const [bal, period, cats, months, recent, parts, pr, split] = await Promise.all([
     balances(env),
     D.prepare(`SELECT COALESCE(SUM(CASE WHEN type = 'in' THEN amount END), 0) AS inn, COALESCE(SUM(CASE WHEN type = 'out' THEN amount END), 0) AS outt, COUNT(*) AS n FROM acc_entries WHERE day BETWEEN ? AND ?`).bind(from, to).first(),
     D.prepare(`SELECT c.name, c.kind, c.type, SUM(e.amount) AS v FROM acc_entries e JOIN acc_categories c ON c.id = e.category_id WHERE e.day BETWEEN ? AND ? GROUP BY c.id ORDER BY v DESC`).bind(from, to).all(),
@@ -2244,12 +2244,19 @@ async function accOverview(env, from, to) {
     D.prepare(`SELECT e.*, c.name AS category, c.kind, a.name AS account, t.name AS to_account, p.name AS partner FROM acc_entries e LEFT JOIN acc_categories c ON c.id = e.category_id
       LEFT JOIN acc_accounts a ON a.id = e.account_id LEFT JOIN acc_accounts t ON t.id = e.to_account_id LEFT JOIN acc_partners p ON p.id = e.partner_id ORDER BY e.day DESC, e.id DESC LIMIT 10`).all(),
     partnersSummary(env),
-    mixedProfit(env, from, to, 'all')
+    mixedProfit(env, from, to, 'all'),
+    // Capital is money put in, not money earned: show it apart from joma (sales etc.).
+    D.prepare(`SELECT
+        COALESCE(SUM(CASE WHEN e.type = 'in' AND e.source = 'investment' THEN e.amount END), 0) AS invest_in,
+        COALESCE(SUM(CASE WHEN e.type = 'in' AND c.kind = 'capital' AND COALESCE(e.source, '') != 'investment' THEN e.amount END), 0) AS share_in,
+        COALESCE(SUM(CASE WHEN e.type = 'out' AND e.source = 'investment' AND c.kind = 'payout' THEN e.amount END), 0) AS invest_payout
+      FROM acc_entries e LEFT JOIN acc_categories c ON c.id = e.category_id WHERE e.day BETWEEN ? AND ?`).bind(from, to).first()
   ]);
   const stockBought = cats.results.filter(c => c.kind === 'stock').reduce((t, c) => t + c.v, 0);
   return { from, to, accounts: bal, cashNow: bal.filter(a => a.kind !== 'courier' && a.active).reduce((t, a) => t + a.balance, 0),
     courierDue: bal.filter(a => a.kind === 'courier').reduce((t, a) => t + a.balance, 0),
-    periodIn: period.inn, periodOut: period.outt, entries: period.n, categories: cats.results, months: months.results, recent: recent.results,
+    periodIn: period.inn, periodOut: period.outt, entries: period.n,
+    periodInvestIn: split.invest_in, periodShareIn: split.share_in, periodInvestPayout: split.invest_payout, categories: cats.results, months: months.results, recent: recent.results,
     stockBought, profit: { net: pr.net, revenue: pr.revenue, margin: pr.margin, missing: pr.missing, old: pr.oldPart, new: pr.newPart, cut: pr.cut }, ...parts };
 }
 
@@ -3604,6 +3611,126 @@ function ckExpected(o) {
   return v;
 }
 
+// ---------- Investments audit: investor money, pools, lots, payouts ----------
+async function invAudit(env, add, entries, products, today) {
+  const D = env.DB;
+  const data = await investmentData(env);
+  if (!data.investments.length && !data.pools.length) return;
+  const tk = n => 'BDT ' + Math.round(Number(n || 0)).toLocaleString('en-IN');
+  const days = d => d ? Math.round((Date.parse(today) - Date.parse(d)) / 864e5) : 0;
+  const byId = Object.fromEntries(entries.map(e => [e.id, e]));
+  const invEntries = entries.filter(e => e.source === 'investment');
+  const known = new Set(products.map(p => String(p.code || '').toUpperCase()));
+  const refs = new Set();
+  const P = { page: 'investments' };
+
+  // 1. Investor capital vs what was put into pools
+  for (const inv of data.investments) {
+    const sm = inv.summary;
+    if (sm.unallocatedCapital < 0) add('error', 'investments', `${inv.investor_name}: ${tk(-sm.unallocatedCapital)} more in pools than capital`,
+      `Capital ${tk(inv.capital)}, but pools hold ${tk(sm.contributedToPools)}.`, 'Investments › Edit investor: fix capital, or fix the pool contribution.', P);
+    else if (sm.unallocatedCapital > 0 && inv.status === 'active') add('info', 'investments', `${inv.investor_name}: ${tk(sm.unallocatedCapital)} not in any pool yet`,
+      'This money earns no profit and bears no loss until it is put into a pool.', 'Investments › Edit pool › add a contribution for this investor.', P);
+    if (sm.overpaid > 0) add('error', 'investments', `${inv.investor_name}: paid ${tk(sm.overpaid)} more than profit earned`,
+      `Profit share ${tk(sm.profitShare)}, payouts ${tk(sm.paidOut)}.`, 'Check the payouts in the investor statement. If it was a return of capital, write it in the note.', { page: 'investments/investor/' + inv.id });
+  }
+
+  for (const pool of data.pools) {
+    const sm = pool.summary, open = pool.status !== 'closed';
+    const investors = pool.contributions.filter(c => c.source_type === 'investor');
+    // 2. Contributions and their Cash book entries
+    for (const c of pool.contributions) {
+      const ref = 'INV-CONTRIB-' + c.id; refs.add(ref);
+      if (c.source_type === 'investor') {
+        const inv = data.investments.find(i => i.id === c.investment_id);
+        if (inv && c.contribution_date && inv.start_date && c.contribution_date < inv.start_date)
+          add('warn', 'investments', `${pool.name}: ${c.contributor_name} money dated before the investor start date`,
+            `Contribution ${c.contribution_date}, investor from ${inv.start_date}. The earlier date shares profit from earlier sales.`, 'Fix the contribution date or the investor start date.', P);
+        if (!c.acc_entry_id || !Number(c.post_to_account)) add('warn', 'investments', `${pool.name}: ${c.contributor_name} ${tk(c.amount)} not in the Cash book`,
+          'The investor money is in the pool but not in any account, so Money in hand is lower than real.', 'Investments › Edit pool › tick "Post to account/Cash book" for this contribution › Save.', P);
+      }
+      if (c.acc_entry_id && Number(c.post_to_account)) {
+        const e = byId[c.acc_entry_id];
+        if (!e) add('error', 'investments', `${pool.name}: Cash book entry for ${c.contributor_name} is missing`,
+          `The pool says ${tk(c.amount)} was posted (TX-${c.acc_entry_id}), but that entry no longer exists.`, 'Investments › Edit pool › Save once. It posts the entry again.', P);
+        else if (e.amount !== c.amount || e.type !== 'in') add('error', 'investments', `${pool.name}: ${c.contributor_name} amount differs from the Cash book`,
+          `Pool ${tk(c.amount)}, Cash book TX-${e.id} ${tk(e.amount)}.`, 'Investments › Edit pool › Save once. It updates the same entry.', { ...P, entries: [e.id] });
+      }
+    }
+    // 3. Investor terms
+    const poolPct = investors.filter(c => c.profit_basis === 'pool').reduce((t, c) => t + (c.profit_pct || 0), 0);
+    if (poolPct > 100) add('error', 'investments', `${pool.name}: investors get ${poolPct}% of pool profit`,
+      'Profit shares of the whole pool add up to more than 100%. Al Hadaf would pay from its own money.', 'Investments › Edit investor: fix the profit %.', P);
+    for (const c of investors) if (c.profit_basis === 'pool' && (c.profit_pct || 0) > c.funding_pct)
+      add('info', 'investments', `${pool.name}: ${c.contributor_name} profit ${c.profit_pct}% is more than the money share ${c.funding_pct}%`,
+        'Allowed by agreement in most views, but some scholars say a partner who does not work should not get more profit % than his money %.', 'Check the agreement with your alem.', P);
+    if (!open) continue;
+    // 4. Lots
+    if (!pool.lots.length && sm.totalFunding > 0 && days(pool.created_at && pool.created_at.slice(0, 10)) >= 3)
+      add('warn', 'investments', `${pool.name}: no lot yet`, `${tk(sm.totalFunding)} in the pool, but no goods (lot) entered. Pool profit stays 0 and investor profit cannot be worked out.`,
+        'Open the pool › + Lot › Low / Middle / High range with codes, number of jubbas and cost per jubba.', { page: 'investments/pool/' + pool.id });
+    if (sm.spentOnGoods > sm.totalFunding) add('error', 'investments', `${pool.name}: goods cost ${tk(sm.spentOnGoods)} is more than pool money ${tk(sm.totalFunding)}`,
+      'Lots cost more than the money in the pool.', 'Fix lot quantity/cost, or add money to the pool.', { page: 'investments/pool/' + pool.id });
+    for (const l of pool.lots) {
+      if (l.lot_type === 'range') {
+        const codes = invLotCodes(l.codes);
+        const missing = codes.filter(c => !known.has(c));
+        if (missing.length && days(l.purchase_date) >= 7) add('warn', 'investments', `${pool.name} › ${l.product_code}: ${missing.join(', ')} not in Products`,
+          'Orders can only come for codes that exist as products. A typo here means sales of the real code are not counted in the pool.', 'Make the product with this code, or fix the code in the lot.', { page: 'investments/pool/' + pool.id });
+        for (const other of data.pools) for (const ol of other.lots) {
+          if (other.id === pool.id || ol.lot_type !== 'range' || other.status === 'closed') continue;
+          const both = codes.filter(c => invLotCodes(ol.codes).includes(c));
+          if (both.length && pool.id < other.id) add('info', 'investments', `${both.join(', ')} is in two pools`,
+            `${pool.name} › ${l.product_code} and ${other.name} › ${ol.product_code}. Orders go to the older lot first, then the next.`, 'Fine if planned. Otherwise use new codes for the new pool.', P);
+        }
+      }
+      if (l.remaining_qty === 0 && l.allocated_qty > 0) add('info', 'investments', `${pool.name} › ${l.product_code}: all ${l.qty} jubbas used`,
+        'New orders for these codes are no longer counted in this pool.', 'If more jubbas were made from pool money, edit the lot quantity.', { page: 'investments/pool/' + pool.id });
+    }
+    // 5. Direct pool expenses
+    for (const e of pool.expenses) {
+      refs.add('INV-EXPENSE-' + e.id);
+      if (e.acc_entry_id && Number(e.post_to_account) && !byId[e.acc_entry_id]) add('error', 'investments', `${pool.name}: Cash book entry for expense ${tk(e.amount)} is missing`,
+        `${e.category} on ${e.day}.`, 'Open the pool › Edit the expense › Save once.', { page: 'investments/pool/' + pool.id });
+    }
+    // 6. Settlement reminder
+    const lastDay = sm.lastSettlementDate || (pool.contributions.map(c => c.contribution_date).sort()[0] || '');
+    if (sm.unsettledNet !== 0 && days(lastDay) > 35) add('info', 'investments', `${pool.name}: ${tk(sm.unsettledNet)} profit/loss not settled`,
+      `Last settled ${sm.lastSettlementDate || 'never'}. Settling locks the period so the same profit is not shared twice.`, 'Open the pool › Settle period (month end).', { page: 'investments/pool/' + pool.id });
+  }
+  // 7. Payout entries
+  for (const inv of data.investments) for (const pay of inv.payouts) {
+    refs.add('INV-PAYOUT-' + pay.id);
+    if (pay.acc_entry_id && Number(pay.post_to_account) && !byId[pay.acc_entry_id]) add('error', 'investments', `${inv.investor_name}: Cash book entry for payout ${tk(pay.amount)} is missing`,
+      `Payout on ${pay.day}.`, 'Open the investor statement › Edit the payout › Save once.', { page: 'investments/investor/' + inv.id });
+  }
+  // 8. Investment entries in the Cash book with no record behind them
+  const orphans = invEntries.filter(e => !refs.has(e.ref));
+  if (orphans.length) add('error', 'investments', `${orphans.length} investment entr${orphans.length > 1 ? 'ies' : 'y'} in the Cash book with no investment record`,
+    `${tk(orphans.reduce((t, e) => t + e.amount, 0))}. The contribution, expense or payout behind it was removed, so account balances are off.`,
+    'Open each TX and delete it, or enter the investment record again.', { entries: orphans.map(e => e.id) });
+  // 9. Orders that should be in a pool but are not (allocation out of date)
+  const lotsOpen = data.pools.filter(p => p.status !== 'closed').flatMap(p => p.lots.map(l => ({ ...l, pool: p.name })));
+  if (lotsOpen.length) {
+    const from = lotsOpen.map(l => l.purchase_date).sort()[0];
+    const allocated = await D.prepare("SELECT DISTINCT order_id FROM lot_allocations").all();
+    const has = new Set(allocated.results.map(r => r.order_id));
+    const orders = (await D.prepare(`SELECT id, order_no, items, date(created_at, '+6 hours') AS day FROM orders
+      WHERE status != 'cancelled' AND date(created_at, '+6 hours') >= ?`).bind(from).all()).results;
+    const missed = [];
+    for (const o of orders) {
+      if (has.has(o.id)) continue;
+      let lines = []; try { lines = JSON.parse(o.items || '[]'); } catch (e) { /* skip */ }
+      const hit = lines.some(line => !line.custom && lotsOpen.some(l => l.remaining_qty > 0 && l.purchase_date <= o.day &&
+        (l.lot_type === 'range' ? invLotCodes(l.codes).includes(String(line.code || '').toUpperCase()) : l.size_id === int(line.sizeId))));
+      if (hit) missed.push(o.order_no);
+    }
+    if (missed.length) add('warn', 'investments', `${missed.length} order${missed.length > 1 ? 's' : ''} not counted in the pool yet`,
+      `${missed.slice(0, 10).join(', ')}${missed.length > 10 ? '…' : ''}. These are pool codes sold after the lot date, but the pool does not count them.`,
+      'Press Sync allocations (or the button here).', { ...P, fixKey: 'inv-sync', fixLabel: 'Sync allocations' });
+  }
+}
+
 async function runCheckup(env) {
   const D = env.DB, today = bdNow().toISOString().slice(0, 10);
   const [ordersR, entriesR, catsR, accsR, partnersR, sizesR, prodsR, fabsR] = await Promise.all([
@@ -3765,6 +3892,9 @@ async function runCheckup(env) {
   for (const o of orders) if (o.status === 'shipped' && (Date.parse(today) - Date.parse(o.day)) / 864e5 > 14) add('info', 'orders', `${o.order_no}: shipped ${Math.round((Date.parse(today) - Date.parse(o.day)) / 864e5)} days ago, still not delivered`,
     `${o.name || 'Customer'} · ${tk(o.total)}. Profit (delivered only) and the courier money wait until it is marked Delivered.`, 'Check with the courier. Mark it Delivered, or Cancelled › Returned.', { order: o.order_no });
 
+  try { await invAudit(env, add, entries, prodsR.results, today); }
+  catch (e) { add('warn', 'investments', 'Investment check could not run', String(e && e.message || e).slice(0, 200), 'Open Investments once, then run the audit again.', { page: 'investments' }); }
+
   const order = { error: 0, warn: 1, info: 2 };
   items.sort((a, b) => order[a.level] - order[b.level]);
   const count = { error: items.filter(i => i.level === 'error').length, warn: items.filter(i => i.level === 'warn').length, info: items.filter(i => i.level === 'info').length };
@@ -3774,6 +3904,11 @@ async function runCheckup(env) {
 async function checkupFix(req, env, user) {
   if (!['super', 'admin'].includes(user.role)) return bad('Only an admin can fix things from the audit.', 403);
   const D = env.DB, b = await readJson(req) || {}, key = str(b.key, 80);
+  if (key === 'inv-sync') {
+    const r = await rebuildInvestmentAllocations(env);
+    await audit(env, user, 'EDIT', 'investments', 'sync', `Audit: rebuilt allocations, ${r.allocations} from ${r.orders} orders`);
+    return json({ ok: true, message: `${r.allocations} allocations from ${r.orders} orders` });
+  }
   if (key === 'zero') {
     const r = await D.prepare("DELETE FROM acc_entries WHERE source = 'order' AND amount = 0").run();
     await audit(env, user, 'DELETE', 'acc', 'audit', `Audit: removed ${r.meta.changes} empty BDT 0 entries`);

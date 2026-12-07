@@ -212,6 +212,39 @@
     const basis = (x.profit_basis || 'own') === 'pool' ? 'mot pool profit er' : 'nijer bhager';
     return `Profit ${x.profit_pct}% <span class="muted small">(${basis})</span><br>Loss ${x.loss_pct}% <span class="muted small">(taka'r bhager)</span>`;
   }
+  // "Hisab kivabe hoy": example with the real active pool (first one), 40,000 profit and loss.
+  function invExample(d) {
+    const pool = d.pools.find(p => p.status !== 'closed' && p.contributions.length);
+    const pct = n => Math.round(n * 100) / 100;
+    let parts, total, title;
+    if (pool) {
+      total = pool.summary.totalFunding;
+      parts = pool.contributions.map(c => ({ name: c.source_type === 'investor' ? c.contributor_name : 'Al Hadaf', own: c.source_type !== 'investor',
+        amount: c.amount, fp: c.funding_pct, profit_pct: c.profit_pct, loss_pct: c.loss_pct, basis: c.profit_basis || 'own' }));
+      title = `<b>${esc(pool.name)}:</b> `;
+    } else {
+      total = 400000; title = '<b>Udahoron:</b> ';
+      parts = [{ name: 'Investor', amount: 150000, fp: 37.5, profit_pct: 25, loss_pct: 100, basis: 'pool' }, { name: 'Al Hadaf', own: true, amount: 250000, fp: 62.5 }];
+    }
+    // merge own rows into one Al Hadaf column
+    const inv = parts.filter(x => !x.own), own = parts.filter(x => x.own);
+    const ownAmt = own.reduce((t, x) => t + x.amount, 0), ownFp = pct(own.reduce((t, x) => t + x.fp, 0));
+    const N = 40000;
+    const profitOf = x => Math.round(x.basis === 'pool' ? N * x.profit_pct / 100 : N * x.fp / 100 * x.profit_pct / 100);
+    const lossOf = x => Math.round(N * x.fp / 100 * x.loss_pct / 100);
+    const invProfit = inv.map(profitOf), invLoss = inv.map(lossOf);
+    const ownProfit = N - invProfit.reduce((t, v) => t + v, 0), ownLoss = N - invLoss.reduce((t, v) => t + v, 0);
+    const head = inv.map(x => `<th class="r">${esc(x.name)}</th>`).join('') + '<th class="r">Al Hadaf</th>';
+    const termTxt = inv.map(x => x.basis === 'pool' ? `${esc(x.name)} mot profit er ${x.profit_pct}%` : `${esc(x.name)} nijer bhager ${x.profit_pct}%`).join(', ');
+    const lossTxt = inv.map(x => `${esc(x.name)} ${x.fp}%${x.loss_pct !== 100 ? ` er ${x.loss_pct}%` : ''}`).join(', ') + `, Al Hadaf ${ownFp}%`;
+    return `<p>${title}${inv.map(x => `${esc(x.name)} ${money(x.amount)} (${x.fp}%)`).join(' + ')} + Al Hadaf er nijer ${money(ownAmt)} (${ownFp}%) = pool ${money(total)}.
+        Niche dhora holo pool e ${money(N)} profit ba loss holo.</p>
+      <div class="tbl-scroll"><table class="tbl"><thead><tr><th></th><th class="r">Pool</th>${head}</tr></thead><tbody>
+        <tr><td><b>Profit hole</b><br><span class="muted small">Chukti: ${termTxt}, baki Al Hadaf er</span></td><td class="r">${money(N)}</td>${invProfit.map(v => `<td class="r"><b>${money(v)}</b></td>`).join('')}<td class="r"><b>${money(ownProfit)}</b></td></tr>
+        <tr><td><b>Loss hole</b><br><span class="muted small">Taka'r anupate: ${lossTxt}</span></td><td class="r">−${money(N)}</td>${invLoss.map(v => `<td class="r"><b>−${money(v)}</b></td>`).join('')}<td class="r"><b>−${money(ownLoss)}</b></td></tr>
+        <tr><td><b>Shob taka doobe gele</b><br><span class="muted small">Sorbochcho loss: jar jar nijer taka porjonto</span></td><td class="r">−${money(total)}</td>${inv.map(x => `<td class="r">−${money(Math.round(x.amount * (x.loss_pct ?? 100) / 100))}</td>`).join('')}<td class="r">−${money(total - inv.reduce((t, x) => t + Math.round(x.amount * (x.loss_pct ?? 100) / 100), 0))}</td></tr>
+      </tbody></table></div>`;
+  }
   async function viewInvestments() {
     const seg = location.hash.slice(1).split('/');
     if (seg[1] === 'pool' && seg[2]) return viewInvestmentPool(Number(seg[2]));
@@ -222,11 +255,7 @@
       <div class="page-head"><div><h1>Investments</h1><p class="muted">Investor ar Al Hadaf er taka eksathe ekta pool e. Profit hole chukti onujayi bhag, loss hole jar jotota taka totota loss (Mudaraba/Musharakah).</p></div>
       <div class="head-tools noprint">${write ? '<button class="btn" id="invSync">Sync allocations</button><button class="btn" id="invNewInvestor">+ Investor</button><button class="btn primary" id="invNewPool">+ Purchase pool</button>' : ''}</div></div>
       <section class="card"><h2>Hisab kivabe hoy</h2>
-        <p><b>Udahoron:</b> investor ${money(150000)} + Al Hadaf er nijer ${money(250000)} = pool ${money(400000)}. Investor er taka 37.5%, Al Hadaf er 62.5%.</p>
-        <div class="tbl-scroll"><table class="tbl"><thead><tr><th></th><th class="r">Pool</th><th class="r">Investor</th><th class="r">Al Hadaf</th></tr></thead><tbody>
-          <tr><td><b>Profit hole</b><br><span class="muted small">Chukti: mot profit er 25% investor er</span></td><td class="r">${money(40000)}</td><td class="r"><b>${money(10000)}</b></td><td class="r"><b>${money(30000)}</b></td></tr>
-          <tr><td><b>Loss hole</b><br><span class="muted small">Taka'r anupate: investor 37.5%, Al Hadaf 62.5%</span></td><td class="r">−${money(40000)}</td><td class="r"><b>−${money(15000)}</b></td><td class="r"><b>−${money(25000)}</b></td></tr>
-        </tbody></table></div>
+        ${invExample(d)}
         <p class="muted small">Shoriyot er niyom: profit er % chukti onujayi thik kora jai (ashol profit er %, fixed taka na). Loss shudhu taka'r anupate: investor tar taka'r bhager loss nei, Al Hadaf nijer taka'r bhager loss ar sathe kosto/time/mehnot. Pore jog hoa taka ager profit/loss e bhag pai na.</p>
         <p class="muted small"><b>Pool profit</b> = delivered order er bikri − maal er kena dam (lot) − courier − COD fee − pool er khoroch. Return parcel e shudhu courier khoroch. Lot dile product stock bodlay na; purono lot age bikri hoy (FIFO).</p>
         <p class="muted small"><b>Accounts/Cash book:</b> investor er taka <b>Investment capital</b> joma hishebe post hoy (account e taka barbe, kintu eta profit/bikri na). Al Hadaf er nijer capital default e post hoy na (taka already account e ache). Payout khoroch hishebe post hoy. Ekhane edit/delete korle Cash book er entry o bodlabe; Accounts e abar hate entry diben na.</p></section>

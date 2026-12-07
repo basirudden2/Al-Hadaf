@@ -470,5 +470,30 @@ sql(`INSERT INTO orders (order_no, created_at, name, phone, address, area, payme
 const st = await call('/api/admin/stats');
 assert.ok(st.codPending.n >= 1 && st.codPending.v >= 1800, 'courier COD pending counted');
 
+// Made to order: never sold out, stock not changed by orders, sales, cancels or deletes.
+const catIdMto = one('SELECT id FROM categories ORDER BY id LIMIT 1').id;
+const mtoSave = await call('/api/admin/products', 'POST', { code: 'AH-MTO', category_id: catIdMto, name_en: 'Made thobe', price: 2500, cost: 1200, active: true, made_to_order: true,
+  sizes: [{ label: 'M/56', stock: 0 }, { label: 'L/58', stock: 1 }] });
+const mtoM = one("SELECT id FROM product_sizes WHERE product_id=? AND label='M/56'", mtoSave.id).id;
+const mtoL = one("SELECT id FROM product_sizes WHERE product_id=? AND label='L/58'", mtoSave.id).id;
+assert.equal(one('SELECT made_to_order FROM products WHERE id=?', mtoSave.id).made_to_order, 1);
+const store = await call('/api/store');
+const sp = (store.products || []).find(x => x.id === 'AH-MTO');
+assert.ok(sp && sp.mto && sp.sizes.every(z => z.stock > 0), 'storefront shows every made-to-order size available');
+const ord = await call('/api/orders', 'POST', { name: 'Mto Test', phone: '01711111111', address: 'House 1, Road 2, Dhaka', area: 'inside', payment: 'cod',
+  items: [{ sizeId: mtoM, qty: 3 }, { sizeId: mtoL, qty: 2 }] });
+assert.ok(ord.order_no || ord.orderNo || ord.ok, 'website order for made-to-order sizes with 0 stock goes through');
+assert.equal(one('SELECT stock FROM product_sizes WHERE id=?', mtoM).stock, 0, 'stock not reduced');
+assert.equal(one('SELECT stock FROM product_sizes WHERE id=?', mtoL).stock, 1, 'stock not reduced');
+const mtoOrder = one("SELECT id FROM orders WHERE name='Mto Test'");
+await call(`/api/admin/orders/${mtoOrder.id}`, 'PUT', { status: 'cancelled', cancel_type: 'customer' });
+assert.equal(one('SELECT status FROM orders WHERE id=?', mtoOrder.id).status, 'cancelled');
+assert.equal(one('SELECT stock FROM product_sizes WHERE id=?', mtoM).stock, 0, 'cancel does not add stock');
+const sale = await callRaw('/api/admin/sales', 'POST', { channel: 'shop', delivery_mode: 'handover', name: 'Shop buyer', phone: '01722222222', items: [{ sizeId: mtoM, qty: 2 }], payments: [] });
+assert.ok(sale.ok, 'manual sale of made-to-order size with 0 stock: ' + JSON.stringify(sale.data));
+assert.equal(one('SELECT stock FROM product_sizes WHERE id=?', mtoM).stock, 0);
+const st2 = await call('/api/admin/stats');
+assert.ok(!st2.lowStock.some(z => z.code === 'AH-MTO'), 'made-to-order is not in low stock');
+
 if (process.env.SHOW_AUDIT) console.log(JSON.stringify(ck.items.filter(i => i.area === 'investments').map(i => [i.level, i.title]), null, 1));
 console.log('investment pool tests passed');

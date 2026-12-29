@@ -34,7 +34,7 @@ export default {
       if (url.pathname.startsWith('/img/')) return await serveImage(env, url.pathname.slice(5));
       if (url.pathname === '/app.js') return await patchedAppJs(req, env);
       if (url.pathname === '/jubba' || url.pathname === '/jubba/' || url.pathname === '/thobe' || url.pathname === '/thobe/') return Response.redirect(url.origin + '/c/thobe', 301);
-      if (url.pathname === '/' || url.pathname === '/sitemap.xml' || url.pathname === '/robots.txt' || /^\/(p|c)\/[^/]+\/?$/.test(url.pathname) || /^\/(custom|gallery|about|contact|privacy|exchange|shipping|size-guide)\/?$/.test(url.pathname)) {
+      if (url.pathname === '/' || url.pathname === '/sitemap.xml' || url.pathname === '/feed.xml' || url.pathname === '/robots.txt' || /^\/(p|c)\/[^/]+\/?$/.test(url.pathname) || /^\/(custom|gallery|about|contact|privacy|exchange|shipping|size-guide)\/?$/.test(url.pathname)) {
         // SEO page read-only: schema check bad (API/cron-e ensureSchema chole, marker boshe)
         return await seoPage(req, env, url);
       }
@@ -2018,15 +2018,39 @@ async function seoPage(req, env, url) {
   if (path === '/robots.txt') return new Response(`User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /admin.html\nDisallow: /api/\nSitemap: ${origin}/sitemap.xml\n`, { headers: { 'content-type': 'text/plain', 'cache-control': 'public, max-age=3600' } });
   if (path === '/sitemap.xml') {
     const [prods, cats] = await Promise.all([
-      env.DB.prepare('SELECT code, updated_at FROM products WHERE active = 1 ORDER BY sort, id').all(),
+      env.DB.prepare('SELECT code, name_en, color_en, images, updated_at FROM products WHERE active = 1 ORDER BY sort, id').all(),
       env.DB.prepare('SELECT c.slug FROM categories c WHERE EXISTS (SELECT 1 FROM products p WHERE p.category_id = c.id AND p.active = 1)').all()
     ]);
     const u = (loc, mod) => `<url><loc>${xmlEsc(origin + loc)}</loc>${mod ? `<lastmod>${String(mod).slice(0, 10)}</lastmod>` : ''}</url>`;
     const newest = prods.results.map(p => p.updated_at).filter(Boolean).sort().pop();
     const body = [u('/', newest), u('/c/thobe', newest), ...cats.results.filter(c => c.slug !== 'thobe').map(c => u('/c/' + c.slug)),
-      ...prods.results.map(p => u('/p/' + p.code, p.updated_at)),
+      ...prods.results.map(p => { const im = imgs(p.images); const img = im.length ? `<image:image><image:loc>${xmlEsc(origin + '/img/' + im[0])}</image:loc><image:title>${xmlEsc((p.color_en ? p.color_en + ' ' : '') + 'Arabian Jubba — Al Hadaf')}</image:title></image:image>` : ''; return `<url><loc>${xmlEsc(origin + '/p/' + p.code)}</loc>${p.updated_at ? `<lastmod>${String(p.updated_at).slice(0, 10)}</lastmod>` : ''}${img}</url>`; }),
       ...Object.keys(SEO_PAGES).map(pg => u(pg))].join('');
-    return new Response(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${body}</urlset>`, { headers: { 'content-type': 'application/xml', 'cache-control': 'public, max-age=3600' } });
+    return new Response(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">${body}</urlset>`, { headers: { 'content-type': 'application/xml', 'cache-control': 'public, max-age=3600' } });
+  }
+
+  if (path === '/feed.xml') {
+    const [prods, sizes] = await Promise.all([
+      env.DB.prepare('SELECT * FROM products WHERE active = 1 ORDER BY sort, id').all(),
+      env.DB.prepare('SELECT s.product_id, s.label, s.stock FROM product_sizes s JOIN products p ON p.id = s.product_id WHERE p.active = 1 ORDER BY s.sort, s.id').all()
+    ]);
+    const byProd = {};
+    for (const z of sizes.results) (byProd[z.product_id] = byProd[z.product_id] || []).push(z);
+    const items = [];
+    for (const p of prods.results) {
+      const im = imgs(p.images);
+      if (!im.length) continue;
+      const colour = p.color_en || '';
+      const title = `${colour ? colour + ' ' : ''}Arabian Jubba & Thobe for Men — Al Hadaf`;
+      const desc = (p.desc_en || title) + ' Cash on delivery all over Bangladesh.';
+      const regular = p.compare_price && p.compare_price > p.price ? p.compare_price : p.price;
+      const variants = (byProd[p.id] && byProd[p.id].length) ? byProd[p.id] : [{ label: '', stock: 0 }];
+      for (const z of variants) {
+        items.push(`<item><g:id>${xmlEsc(p.code + (z.label ? '-' + z.label : ''))}</g:id><g:item_group_id>${xmlEsc(p.code)}</g:item_group_id><title>${xmlEsc(title)}</title><description>${xmlEsc(desc)}</description><link>${xmlEsc(origin + '/p/' + p.code)}</link><g:image_link>${xmlEsc(origin + '/img/' + im[0])}</g:image_link>${im.slice(1, 4).map(k => `<g:additional_image_link>${xmlEsc(origin + '/img/' + k)}</g:additional_image_link>`).join('')}<g:availability>${z.stock > 0 ? 'in_stock' : 'out_of_stock'}</g:availability><g:price>${regular}.00 BDT</g:price>${regular > p.price ? `<g:sale_price>${p.price}.00 BDT</g:sale_price>` : ''}<g:brand>Al Hadaf</g:brand><g:condition>new</g:condition><g:identifier_exists>no</g:identifier_exists><g:google_product_category>Apparel &amp; Accessories &gt; Clothing &gt; Traditional &amp; Ceremonial Clothing</g:google_product_category><g:product_type>Men &gt; Jubba &gt; Arabian Thobe</g:product_type><g:gender>male</g:gender><g:age_group>adult</g:age_group>${colour ? `<g:color>${xmlEsc(colour)}</g:color>` : ''}${z.label ? `<g:size>${xmlEsc(z.label)}</g:size>` : ''}<g:shipping><g:country>BD</g:country><g:service>Standard</g:service><g:price>130.00 BDT</g:price></g:shipping></item>`);
+      }
+    }
+    const xml = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:g="http://base.google.com/ns/1.0"><channel><title>Al Hadaf — Arabian Jubba &amp; Thobe Bangladesh</title><link>${origin}/</link><description>Premium Arabian jubba and thobe in Bangladesh, cash on delivery.</description>${items.join('')}</channel></rss>`;
+    return new Response(xml, { headers: { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' } });
   }
   const page = await env.ASSETS.fetch(new Request(origin + '/', req));
   const [, kind, slug] = path.match(/^\/(p|c)\/(.+)$/) || [];

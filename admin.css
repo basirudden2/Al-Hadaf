@@ -803,3 +803,9 @@ dialog.adlg.wide { width: min(900px, 100% - 24px); }
   .page-head, .head-tools { flex-wrap: wrap; } .head-tools { min-width: 0; }
 }
 .pos-bar.off { opacity: 0; pointer-events: none; }
+.pos-due-btn { width: 100%; min-height: 44px; margin-bottom: 8px; border: 1px solid var(--red); border-radius: 6px; background: var(--card); color: var(--red); font: inherit; font-weight: 500; cursor: pointer; }
+.pos-due-btn[aria-pressed="true"] { background: var(--red); color: #fff; }
+.pos-duebox { background: #FBEAE8; border-radius: 6px; padding: 6px 12px; margin-bottom: 8px; } .pos-duebox .field.inline { grid-template-columns: 1fr 150px; }
+.du { margin-bottom: 12px; } .du-top { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; } .du-top > b { font-size: 21px; white-space: nowrap; }
+.du-act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; } .du-act .field { margin: 0; grid-template-columns: auto 150px; } .du-act input { padding: 9px 10px; border: 1px solid var(--line); border-radius: 5px; font: inherit; }
+.du .exp-li > b { white-space: nowrap; }

@@ -201,6 +201,7 @@ const MIGRATIONS = [
   `ALTER TABLE orders ADD COLUMN custom_stage TEXT DEFAULT ''`,
   `ALTER TABLE orders ADD COLUMN client_ref TEXT DEFAULT ''`,
   `ALTER TABLE orders ADD COLUMN returns TEXT DEFAULT '[]'`,
+  `ALTER TABLE orders ADD COLUMN due_date TEXT DEFAULT ''`,
   `ALTER TABLE orders ADD COLUMN sold_by TEXT DEFAULT ''`,
   `ALTER TABLE orders ADD COLUMN cancel_type TEXT DEFAULT ''`,
   `ALTER TABLE orders ADD COLUMN cancel_reason TEXT DEFAULT ''`,
@@ -3485,6 +3486,8 @@ async function createSale(req, env, user, ctx) {
   }
   const paid = pays.reduce((t, p) => t + p.amount, 0);
   if (paid > total) return bad('Payment is more than the total.');
+  if (custDue && paid < total && channel === 'shop' && !phone && (!str(b.name, 100) || name === 'Walk-in customer')) return bad('Write the customer’s name or mobile number to sell with money due.');
+  const dueDate = custDue && paid < total && /^\d{4}-\d{2}-\d{2}$/.test(b.due_date || '') ? b.due_date : '';
   const accIds = new Set((await D.prepare('SELECT id FROM acc_accounts').all()).results.map(a => a.id));
   if (pays.some(p => !accIds.has(p.account_id))) return bad('Choose where the money came in.');
   // স্টক কমানো
@@ -3505,9 +3508,9 @@ async function createSale(req, env, user, ctx) {
   if (ex) { const r = await claimReturn(env, ex, user, { reason: b.exchange.reason || 'Exchange', restock: b.exchange.restock !== false }); if (r.error) { await giveBack(); return bad(r.error); } }
   let orderNo, saleId;
   try {
-    ({ orderNo, id: saleId } = await insertOrder(D, no => D.prepare(`INSERT INTO orders (order_no, created_at, name, phone, address, area, payment, trx, note, items, subtotal, delivery, total, status, lang, discount, channel, delivery_mode, paid_amount, sold_by, via_courier, courier_cost, client_ref)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'en',?,?,?,?,?,?,?,?)`).bind(no, createdUtc, name, phone, str(b.address, 500), b.area === 'outside' ? 'outside' : 'inside', payment, str(b.trx, 40), str((ex ? `Exchange from ${ex.order.order_no}. ` : '') + str(b.note, 460), 500),
-      JSON.stringify(lines), subtotal, delivery, total, mode === 'handover' ? 'delivered' : 'confirmed', discount, channel, custDue ? 'handover' : 'courier', paid, str(b.sold_by, 60) || user.name, mode === 'courier' ? 1 : 0, courierCost, clientRef)));
+    ({ orderNo, id: saleId } = await insertOrder(D, no => D.prepare(`INSERT INTO orders (order_no, created_at, name, phone, address, area, payment, trx, note, items, subtotal, delivery, total, status, lang, discount, channel, delivery_mode, paid_amount, sold_by, via_courier, courier_cost, client_ref, due_date)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'en',?,?,?,?,?,?,?,?,?)`).bind(no, createdUtc, name, phone, str(b.address, 500), b.area === 'outside' ? 'outside' : 'inside', payment, str(b.trx, 40), str((ex ? `Exchange from ${ex.order.order_no}. ` : '') + str(b.note, 460), 500),
+      JSON.stringify(lines), subtotal, delivery, total, mode === 'handover' ? 'delivered' : 'confirmed', discount, channel, custDue ? 'handover' : 'courier', paid, str(b.sold_by, 60) || user.name, mode === 'courier' ? 1 : 0, courierCost, clientRef, dueDate)));
   } catch (e) {
     await giveBack();
     if (ex) await postRefund(env, ex, user, ex.drawer);
@@ -3530,7 +3533,7 @@ async function createSale(req, env, user, ctx) {
   if (phone) await D.prepare("UPDATE abandoned SET status = 'recovered' WHERE phone = ?").bind(phone.replace(/\D/g, '').slice(-11)).run();
   const accName = Object.fromEntries((await D.prepare('SELECT id, name FROM acc_accounts').all()).results.map(a => [a.id, a.name]));
   return json({ ok: true, id: saleId, orderNo, total, paid, due: total - paid, credit, giveBack: ex ? ex.refund - credit : 0,
-    order: { id: saleId, order_no: orderNo, created_at: createdUtc, name, phone, items: lines, subtotal, delivery, discount, total, paid_amount: paid, channel, delivery_mode: custDue ? 'handover' : 'courier', status: mode === 'handover' ? 'delivered' : 'confirmed', payment, sold_by: str(b.sold_by, 60) || user.name,
+    order: { id: saleId, order_no: orderNo, created_at: createdUtc, name, phone, items: lines, subtotal, delivery, discount, total, paid_amount: paid, channel, delivery_mode: custDue ? 'handover' : 'courier', status: mode === 'handover' ? 'delivered' : 'confirmed', payment, due_date: dueDate, sold_by: str(b.sold_by, 60) || user.name,
       payments: (ex && credit ? pays.slice(0, -1) : pays).map(p => ({ name: accName[p.account_id], amount: p.amount })), credit, exchange_from: ex ? ex.order.order_no : '' } });
 }
 
@@ -3626,12 +3629,64 @@ async function posFind(env, url) {
   return json(rows.map(o => ({ ...o, items: JSON.parse(o.items || '[]'), returns: JSON.parse(o.returns || '[]') })));
 }
 
+// কার কাছে কত বাকি: একজনের সব বাকি বিক্রি একসাথে (মোবাইল দিয়ে, মোবাইল না থাকলে নাম দিয়ে)
+const DUE_SQL = "delivery_mode = 'handover' AND status != 'cancelled' AND total > paid_amount";
+async function posDueList(env) {
+  const today = bdNow().toISOString().slice(0, 10), by = {};
+  const rows = (await env.DB.prepare(`SELECT id, order_no, date(created_at, '+6 hours') AS day, name, phone, items, total, paid_amount, due_date, sold_by FROM orders WHERE ${DUE_SQL} ORDER BY created_at, id`).all()).results;
+  for (const o of rows) {
+    const ph = last11(o.phone), k = ph || 'n:' + String(o.name || '').trim().toLowerCase();
+    const c = by[k] = by[k] || { name: o.name || '', phone: ph, due: 0, due_date: '', orders: [] };
+    c.name = o.name || c.name; c.due += o.total - o.paid_amount;
+    if (o.due_date && (!c.due_date || o.due_date < c.due_date)) c.due_date = o.due_date;
+    c.orders.push({ id: o.id, order_no: o.order_no, day: o.day, total: o.total, paid: o.paid_amount, due: o.total - o.paid_amount, due_date: o.due_date || '', sold_by: o.sold_by || '', items: JSON.parse(o.items || '[]').map(l => `${l.color || l.name} ${l.size} ×${l.qty}`).join(', ') });
+  }
+  const list = Object.values(by).map(c => ({ ...c, late: !!c.due_date && c.due_date < today, today: c.due_date === today })).sort((a, b) => (a.due_date || '9') < (b.due_date || '9') ? -1 : (a.due_date || '9') > (b.due_date || '9') ? 1 : b.due - a.due);
+  return { today, total: list.reduce((t, c) => t + c.due, 0), late: list.filter(c => c.late).reduce((t, c) => t + c.due, 0), customers: list };
+}
+// কাস্টমারের দেওয়া টাকা পুরনো বাকি থেকে আগে কাটে
+async function posCollect(env, b, user) {
+  const D = env.DB, ids = (Array.isArray(b.ids) ? b.ids : []).map(x => int(x)).filter(Boolean).slice(0, 90), amount = Math.round(Number(b.amount) || 0);
+  if (!ids.length) return bad('Choose the customer.');
+  if (amount <= 0) return bad('Enter the amount received.');
+  const acc = await D.prepare("SELECT id, name FROM acc_accounts WHERE id = ? AND kind != 'courier'").bind(int(b.account_id)).first();
+  if (!acc) return bad('Choose where the money came in.');
+  const rows = (await D.prepare(`SELECT id, order_no, name, total, paid_amount FROM orders WHERE id IN (${ids.map(() => '?').join(',')}) AND ${DUE_SQL} ORDER BY created_at, id`).bind(...ids).all()).results;
+  const due = rows.reduce((t, o) => t + o.total - o.paid_amount, 0);
+  if (amount > due) return bad(`Only BDT ${due} is due.`);
+  const cat = await D.prepare("SELECT id FROM acc_categories WHERE type = 'in' AND kind = 'revenue' ORDER BY sort, id LIMIT 1").first(), day = bdNow().toISOString().slice(0, 10);
+  let left = amount; const used = [];
+  for (const o of rows) {
+    if (left <= 0) break;
+    const v = Math.min(left, o.total - o.paid_amount);
+    // অন্য কেউ একই সময়ে টাকা জমা দিলে (paid_amount বদলে গেলে) দুবার জমা হয় না
+    const u = await D.prepare('UPDATE orders SET paid_amount = paid_amount + ? WHERE id = ? AND paid_amount = ?').bind(v, o.id, o.paid_amount).run();
+    if (!u.meta.changes) continue;
+    await D.prepare("INSERT INTO acc_entries (day, type, category_id, amount, account_id, person, ref, note, source, created_by) VALUES (?, 'in', ?, ?, ?, ?, ?, ?, 'order', ?)")
+      .bind(day, cat ? cat.id : null, v, acc.id, o.name || '', o.order_no, 'Due collected ' + o.order_no, user.name).run();
+    await syncInvestmentOrderSafe(env, o.id);
+    left -= v; used.push(`${o.order_no}: ${v}`);
+  }
+  const got = amount - left;
+  if (!got) return bad('This due was changed just now. Open the page again.');
+  await audit(env, user, 'ADD', 'sales', rows[0].name || rows[0].order_no, `Due collected ${got} into ${acc.name} (${used.join(', ')}), still due ${due - got}`);
+  return json({ ok: true, got, due: due - got, short: left });
+}
+
 async function posApi(req, env, sub, m, url, ctx, user) {
   const D = env.DB, today = bdNow().toISOString().slice(0, 10);
   if (m === 'GET' && !sub) return json(await posStatus(env, user));
   if (m === 'GET' && sub === 'find') return posFind(env, url);
+  if (m === 'GET' && sub === 'due') return json(await posDueList(env));
   if (m !== 'POST') return bad('Not found.', 404);
   const b = await readJson(req) || {};
+  if (sub === 'collect') return posCollect(env, b, user);
+  if (sub === 'due-date') {
+    const ids = (Array.isArray(b.ids) ? b.ids : []).map(x => int(x)).filter(Boolean).slice(0, 90), d = /^\d{4}-\d{2}-\d{2}$/.test(b.date || '') ? b.date : '';
+    if (!ids.length) return bad('Choose the customer.');
+    await D.prepare(`UPDATE orders SET due_date = ? WHERE id IN (${ids.map(() => '?').join(',')}) AND ${DUE_SQL}`).bind(d, ...ids).run();
+    return json({ ok: true });
+  }
   if (sub === 'return') {
     const o = await D.prepare('SELECT * FROM orders WHERE id = ?').bind(int(b.order_id)).first();
     const r = planReturn(o, b.items);
@@ -3901,6 +3956,8 @@ async function dailySummary(env, manual) {
   let ck = null;
   try { ck = (await runCheckup(env)).count; } catch (e) { /* skip */ }
   const shopSold = ch.results.some(r => r.ch === 'shop'), closed = await D.prepare('SELECT 1 AS y FROM pos_closings WHERE day = ?').bind(today).first();
+  let dueNow = [];
+  try { dueNow = (await posDueList(env)).customers.filter(c => c.due_date && c.due_date <= tomorrow); } catch (e) { /* skip */ }
   const label = { website: 'Website', shop: 'Shop', facebook: 'Facebook', whatsapp: 'WhatsApp', phone: 'Phone', other: 'Other' };
   const sections = [
     [`🌙 Al Hadaf — ${today}${manual ? ' (test)' : ''}`],
@@ -3908,6 +3965,7 @@ async function dailySummary(env, manual) {
       profit != null ? `💰 Profit today (before rent etc.): ${tk(profit)}` : '', cancels.n ? `✕ Cancelled/returned today: ${cancels.n}` : ''],
     [`📦 To confirm: ${newO.n} · To ship: ${toShip.n}`, due.n ? `🧾 Due from customers: ${tk(due.v)} (${due.n})` : '', chats.n ? `💬 Chats waiting: ${chats.n}` : '', low.n ? `⚠️ Sizes almost out of stock: ${low.n}` : '', shopSold && !closed ? '🏪 Outlet drawer is not closed yet (Outlet › Day closing)' : '',
       ck && (ck.error || ck.warn) ? `🔎 Audit: ${ck.error} to fix, ${ck.warn} to check (Admin › Audit)` : ''],
+    dueNow.length ? ['🧾 Due (baki) to collect by tomorrow:', ...dueNow.slice(0, 10).map(c => `   • ${c.name} ${c.phone} — ${tk(c.due)} (${c.due_date})`)] : [],
     fu.results.length ? ['📞 Call tomorrow:', ...fu.results.map(f => `   • ${f.name || ''} ${f.phone}${f.follow_note ? ' — ' + f.follow_note : ''}`)] : []
   ];
   const lines = sections.map(sec => sec.filter(Boolean)).filter(sec => sec.length).map(sec => sec.join('\n')).join('\n\n');

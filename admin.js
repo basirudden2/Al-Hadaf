@@ -3066,7 +3066,7 @@
       ${o.items.map(l => `<div class="b">${esc(l.custom ? 'Custom thobe' : l.name)}</div>${row(`${esc([l.color, l.size].filter(x => x && x !== '-').join(', '))} ${l.qty} × ${num(l.price)}`, num(l.qty * l.price))}`).join('')}<hr>
       ${row('Subtotal', num(o.subtotal))}${o.delivery ? row('Delivery', num(o.delivery)) : ''}${(o.discount || 0) + (o.bundle_off || 0) ? row('Discount', '−' + num((o.discount || 0) + (o.bundle_off || 0))) : ''}${row('TOTAL', '৳ ' + num(o.total), 'big')}
       ${o.credit ? row(`Exchange (${esc(o.exchange_from || '')})`, num(o.credit)) : ''}${(o.payments || []).map(p => row(esc(p.name === 'Outlet cash' ? 'Cash' : p.name), num(p.amount))).join('') || row('Paid', num(paid))}
-      ${o.tendered > 0 && o.change > 0 ? row('Cash given', num(o.tendered)) + row('Change', num(o.change)) : ''}${due ? row('DUE (baki)', num(due), 'b') : ''}<hr>
+      ${o.tendered > 0 && o.change > 0 ? row('Cash given', num(o.tendered)) + row('Change', num(o.change)) : ''}${due ? row('DUE (baki)', num(due), 'b') + (o.due_date ? row('Will pay on', esc(o.due_date)) : '') : ''}<hr>
       <div class="c"><small>Exchange within 7 days: unused, with tag and this receipt.</small><small>৭ দিনের মধ্যে ট্যাগ ও রসিদসহ সাইজ বদলানো যাবে।</small>${barcodeSvg(o.order_no)}<small>${esc(o.order_no)}</small><p>Jazakallahu khairan</p></div>
       <button onclick="print()">Print</button><script>setTimeout(()=>print(),500)<\/script></body></html>`);
     w.document.close();
@@ -3097,14 +3097,15 @@
   const HOLD = 'ah_pos_held';
   const held = () => { try { return JSON.parse(localStorage.getItem(HOLD) || '[]'); } catch (e) { return []; } };
   const setHeld = v => { try { localStorage.setItem(HOLD, JSON.stringify(v)); } catch (e) { /* ignore */ } };
-  const freshCart = () => ({ ref: newRef(), lines: [], discount: '', pays: null, given: '', phone: '', name: '', note: '', ex: null });
+  const freshCart = () => ({ ref: newRef(), lines: [], discount: '', pays: null, given: '', phone: '', name: '', note: '', ex: null, due: false, now: '', dueDate: '' });
 
   async function viewPos(tab) {
-    tab = ['sell', 'return', 'close', 'labels'].includes(tab) ? tab : 'sell';
+    tab = ['sell', 'due', 'return', 'close', 'labels'].includes(tab) ? tab : 'sell';
     $('#main').classList.add('wide-pos');
-    const head = `<div class="pos-head"><h1>Outlet</h1><div class="acc-tabs">${[['sell', 'Sell'], ['return', 'Return / exchange'], ['close', 'Day closing'], ['labels', 'Barcode labels']].map(([k, l]) => `<a href="#pos/${k}" aria-current="${k === tab ? 'page' : 'false'}">${l}</a>`).join('')}</div></div>`;
+    const head = `<div class="pos-head"><h1>Outlet</h1><div class="acc-tabs">${[['sell', 'Sell'], ['due', 'Due (baki)'], ['return', 'Return / exchange'], ['close', 'Day closing'], ['labels', 'Barcode labels']].map(([k, l]) => `<a href="#pos/${k}" aria-current="${k === tab ? 'page' : 'false'}">${l}</a>`).join('')}</div></div>`;
     [POS, SM] = await Promise.all([api('pos'), api('sales/meta')]);
     if (!location.hash.startsWith('#pos')) return;
+    if (tab === 'due') return posDue(head);
     if (tab === 'return') return posReturn(head);
     if (tab === 'close') return posClose(head);
     if (tab === 'labels') return posLabels(head);
@@ -3126,7 +3127,7 @@
     const total = () => { const sub = c.lines.reduce((t, l) => t + (Number(l.price) || 0) * l.qty, 0), dis = Math.min(sub, Number(c.discount) || 0); return { sub, dis, total: sub - dis, credit: c.ex ? Math.min(c.ex.refund, sub - dis) : 0 }; };
     const need = () => { const t = total(); return t.total - t.credit; };
     // একটাই উপায় বাছা থাকলে পুরো টাকা সেখানে; একাধিক হলে লেখা টাকা
-    const payList = () => { const ids = Object.keys(c.pays); return ids.map(id => ({ account_id: Number(id), amount: ids.length === 1 && c.pays[id] == null ? need() : Number(c.pays[id]) || 0 })); };
+    const payList = () => { const ids = Object.keys(c.pays); return ids.map(id => ({ account_id: Number(id), amount: c.due && !c.split ? Number(c.now) || 0 : ids.length === 1 && c.pays[id] == null ? need() : Number(c.pays[id]) || 0 })); };
     const inCart = id => c.lines.filter(l => l.sizeId === id).reduce((t, l) => t + l.qty, 0);
     const grid = () => {
       const q = $('#posQ').value.trim().toLowerCase();
@@ -3158,7 +3159,7 @@
       const ch = cash && given ? given - cash.amount : null;
       $('#pcChange').hidden = ch == null; if (ch != null) { $('#pcChange span').textContent = ch >= 0 ? 'Give back' : 'Still short'; $('#pcChange b').textContent = money(Math.abs(ch)); $('#pcChange').classList.toggle('down', ch < 0); }
       const back = c.ex ? Math.max(0, c.ex.refund - t.total) : 0; $('#pcBack').hidden = !back; $('#pcBack b').textContent = money(back);
-      $('#pcSave').textContent = due > 0 ? `Save with ${money(due)} due` : 'Complete sale'; $('#pcSave').disabled = !c.lines.length || due < 0 || (due > 0 && !/^(?:\+?88)?01[3-9]\d{8}$/.test(c.phone.replace(/[\s-]/g, '')));
+      $('#pcSave').textContent = due > 0 ? `Save with ${money(due)} due` : 'Complete sale'; $('#pcSave').disabled = !c.lines.length || due < 0 || (due > 0 && c.name.trim().length < 2 && !/^(?:\+?88)?01[3-9]\d{8}$/.test(c.phone.replace(/[\s-]/g, '')));
       $('#pcNeed').hidden = !(due > 0 && $('#pcSave').disabled && c.lines.length);
       const bar = $('#posBar'); bar.hidden = !c.lines.length; bar.textContent = `${plural(c.lines.reduce((s, l) => s + l.qty, 0), 'item')} · ${money(n)} · Go to payment`;
     };
@@ -3174,13 +3175,15 @@
         ${c.ex ? `<p class="row"><span>Returned items</span><b>−${money(total().credit)}</b></p>` : ''}
         <p class="row big"><span>To pay</span><b id="pcTot"></b></p>
         <div class="pos-ways" role="group" aria-label="Payment">${ways.map(a => `<button type="button" data-w="${a.id}" aria-pressed="${ids.includes(String(a.id))}">${esc(a.name)}</button>`).join('')}</div>
-        <label class="check small"><input type="checkbox" id="pcSplit" ${split || c.split ? 'checked' : ''}> Split between two or more, or part paid</label>
+        <button type="button" class="pos-due-btn" id="pcDueBtn" aria-pressed="${!!c.due}">Due (baki): customer pays later</button>
+        ${c.due ? `<div class="pos-duebox">${c.split ? '' : `<label class="field inline"><span>Paid now</span><input type="number" min="0" inputmode="numeric" id="pcNow" value="${esc(c.now)}" placeholder="0"></label>`}<label class="field inline"><span>Will pay on</span><input type="date" id="pcDate" min="${todayBD()}" value="${esc(c.dueDate)}"></label></div>` : ''}
+        <label class="check small"><input type="checkbox" id="pcSplit" ${split || c.split ? 'checked' : ''}> Split between two or more</label>
         ${split || c.split ? ids.map(id => `<label class="field inline"><span>${esc((ways.find(a => String(a.id) === id) || {}).name || '')}</span><input type="number" min="0" inputmode="numeric" data-pay="${id}" value="${c.pays[id] ?? ''}" placeholder="0"></label>`).join('') : ''}
-        ${cashOn ? `<label class="field inline"><span>Cash given</span><input type="number" min="0" inputmode="numeric" id="pcGiven" value="${esc(c.given)}" placeholder="for change"></label>
+        ${cashOn && (!c.due || c.split || Number(c.now) > 0) ? `<label class="field inline"><span>Cash given</span><input type="number" min="0" inputmode="numeric" id="pcGiven" value="${esc(c.given)}" placeholder="for change"></label>
           <div class="pos-notes">${[500, 1000, 2000].map(n => `<button type="button" data-note="${n}">+${num(n)}</button>`).join('')}<button type="button" data-note="0">Clear</button></div>` : ''}
         <p class="row pos-change" id="pcChange"><span></span><b></b></p><p class="row down" id="pcDue"><span>Due (baki)</span><b></b></p><p class="row down" id="pcOver"><span>Payment is too much by</span><b></b></p><p class="row pos-change" id="pcBack"><span>Give back from the drawer</span><b></b></p>
-        <div class="g2"><label class="field"><span>Mobile</span><input id="pcPhone" inputmode="numeric" value="${esc(c.phone)}" placeholder="01XXXXXXXXX"></label><label class="field"><span>Name</span><input id="pcName" value="${esc(c.name)}" placeholder="Walk-in customer"></label></div>
-        <p class="muted small" id="pcCust"></p><p class="err" id="pcNeed">Write the customer’s mobile number to sell with money due.</p><p class="err" id="pcErr" hidden></p>
+        <div class="g2"><label class="field"><span>Mobile</span><input id="pcPhone" inputmode="numeric" value="${esc(c.phone)}" placeholder="01XXXXXXXXX"></label><label class="field"><span>Name</span><input id="pcName" list="pcNames" value="${esc(c.name)}" placeholder="Walk-in customer"></label></div>
+        <datalist id="pcNames">${custList.slice(0, 500).map(x => `<option value="${esc(x.name)}">${esc(x.phone)}</option>`).join('')}</datalist><p class="muted small" id="pcCust"></p><p class="err" id="pcNeed">Write the customer’s name or mobile number to sell with money due.</p><p class="err" id="pcErr" hidden></p>
         <button type="button" class="btn primary block pos-save" id="pcSave"></button>`;
       money2();
     };
@@ -3188,8 +3191,8 @@
     box.oninput = e => {
       const t = e.target;
       if (t.dataset.i != null) { c.lines[+t.dataset.i][t.dataset.k] = t.value; }
-      else if (t.id === 'pcDis') c.discount = t.value; else if (t.dataset.pay) c.pays[t.dataset.pay] = t.value; else if (t.id === 'pcGiven') c.given = t.value;
-      else if (t.id === 'pcName') c.name = t.value;
+      else if (t.id === 'pcDis') c.discount = t.value; else if (t.dataset.pay) c.pays[t.dataset.pay] = t.value; else if (t.id === 'pcGiven') c.given = t.value; else if (t.id === 'pcNow') c.now = t.value; else if (t.id === 'pcDate') c.dueDate = t.value;
+      else if (t.id === 'pcName') { c.name = t.value; const x = custList.filter(y => y.name === t.value); if (x.length === 1 && !c.phone) { c.phone = x[0].phone; $('#pcPhone').value = x[0].phone; $('#pcCust').innerHTML = x[0].due ? `Returning customer · <b class="down">already due ${money(x[0].due)}</b>` : 'Returning customer'; } }
       else if (t.id === 'pcPhone') { c.phone = t.value; const ph = t.value.replace(/\D/g, '').slice(-11), x = ph.length === 11 && custList.find(y => y.phone === ph);
         $('#pcCust').innerHTML = x ? `Returning customer, bought ${plural(x.orders - x.cancelled, 'time')}${x.due ? ` · <b class="down">due ${money(x.due)}</b>` : ''}` : ph.length === 11 ? 'New customer' : ''; if (x && !c.name) { c.name = x.name; $('#pcName').value = x.name; } }
       money2();
@@ -3198,6 +3201,7 @@
       const t = e.target.closest('button, input'); if (!t) return;
       if (t.dataset.q != null) { const l = c.lines[+t.dataset.q]; if (t.dataset.d === '1') { if (l.sizeId) return void addSize(l.sizeId); l.qty++; } else if (--l.qty <= 0) c.lines.splice(+t.dataset.q, 1); grid(); cart(); }
       else if (t.dataset.w) { const id = t.dataset.w; if (c.split) { if (id in c.pays) { if (Object.keys(c.pays).length > 1) delete c.pays[id]; } else c.pays[id] = ''; } else c.pays = { [id]: null }; if (!(String(drawer.id) in c.pays)) c.given = ''; cart(); }
+      else if (t.id === 'pcDueBtn') { c.due = !c.due; c.now = ''; c.given = ''; if (!c.due) c.dueDate = ''; cart(); const n = $('#pcNow'); if (n) n.focus(); }
       else if (t.id === 'pcSplit') { c.split = t.checked; const id = Object.keys(c.pays)[0]; c.pays = { [id]: t.checked ? '' : null }; cart(); }
       else if (t.dataset.note != null) { c.given = +t.dataset.note ? (Number(c.given) || 0) + +t.dataset.note : ''; $('#pcGiven').value = c.given; money2(); }
       else if (t.id === 'pcNoEx') { c.ex = null; cart(); }
@@ -3212,10 +3216,10 @@
         t.disabled = true; $('#pcErr').hidden = true; t.textContent = 'Saving…';
         const cash = payList().find(p => p.account_id === drawer.id), given = Number(c.given) || 0;
         try {
-          const r = await api('sales', { method: 'POST', body: { client_ref: c.ref, channel: 'shop', delivery_mode: 'handover', name: c.name, phone: c.phone, note: c.note, discount: Number(c.discount) || 0, sold_by: ME.user.name,
+          const r = await api('sales', { method: 'POST', body: { client_ref: c.ref, channel: 'shop', delivery_mode: 'handover', name: c.name, phone: c.phone, note: c.note, discount: Number(c.discount) || 0, due_date: c.dueDate, sold_by: ME.user.name,
             items: c.lines.map(l => l.sizeId ? { sizeId: l.sizeId, qty: l.qty, price: l.price } : { name: l.name || 'Other item', qty: l.qty, price: l.price, cost: l.cost }), payments: payList(), exchange: c.ex ? { order_id: c.ex.order_id, items: c.ex.items, restock: c.ex.restock, reason: c.ex.reason } : null } });
           const o = { ...r.order, tendered: cash && given > cash.amount ? given : 0, change: cash && given > cash.amount ? given - cash.amount : 0 };
-          posCart = null; posDone(o, r, head);
+          posCart = null; custList = []; posDone(o, r, head);
         } catch (err) { if (err.message === 'auth') return; money2(); $('#pcErr').textContent = err.message; $('#pcErr').hidden = false; }
       }
     };
@@ -3240,6 +3244,34 @@
     d.showModal(); d.querySelector('[data-pr]').onclick = () => printReceipt(o);
     let done = false; const next = () => { if (done) return; done = true; if (d.open) d.close(); viewPos('sell').catch(fail); };
     d.querySelector('[data-new]').onclick = next; d.oncancel = next; d.querySelector('[data-new]').focus();
+  }
+
+  // ---------- বাকি (Due) ----------
+  async function posDue(head) {
+    const d = await api('pos/due'), dt = s => new Date(s + 'T00:00:00Z').toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
+    const msg = c => `আসসালামু আলাইকুম ${c.name}, আল হাদাফ থেকে বলছি। আপনার কেনাকাটার ৳${num(c.due)} বাকি আছে (${c.orders.map(o => o.order_no).join(', ')})।${c.due_date ? ` দেওয়ার তারিখ: ${dt(c.due_date)}।` : ''} সুবিধামতো দিয়ে দিলে ভালো হয়। জাযাকাল্লাহু খাইরান।`;
+    $('#main').innerHTML = `<div class="vroot">${head}
+      <div class="kpis"><div class="kpi kpi-net"><span>Total due</span><strong>${money(d.total)}</strong><small>${plural(d.customers.length, 'customer')}</small></div><div class="kpi"><span>Past the promised date</span><strong class="${d.late ? 'down' : ''}">${money(d.late)}</strong><small>${plural(d.customers.filter(c => c.late).length, 'customer')}</small></div></div>
+      ${d.customers.length > 5 ? '<div class="pos-scan"><input type="search" id="duQ" placeholder="Search name, mobile or order number" aria-label="Search"></div>' : ''}
+      ${d.customers.map((c, i) => `<section class="card du" data-c="${i}" data-s="${esc([c.name, c.phone, ...c.orders.map(o => o.order_no)].join(' ').toLowerCase())}"><div class="du-top"><div><h2>${esc(c.name || 'No name')}</h2><span class="muted">${esc(c.phone || 'No mobile number')}</span></div><b class="down">${money(c.due)}</b></div>
+        <ul class="mini-list">${c.orders.map(o => `<li><div class="exp-li"><span><b>${esc(o.order_no)}</b> · ${dt(o.day)}<span class="muted block">${esc(o.items)} · total ${money(o.total)}, paid ${money(o.paid)}</span></span><b>${money(o.due)}</b></div></li>`).join('')}</ul>
+        <div class="du-act">${canWrite('pos') ? `<label class="field inline"><span>${c.late ? '<b class="down">Late.</b> ' : c.today ? '<b>Today.</b> ' : ''}Will pay on</span><input type="date" data-dt value="${esc(c.due_date)}"></label><button type="button" class="btn primary" data-col>Receive money</button>` : ''}
+          ${c.phone ? `<a class="btn ghost" target="_blank" rel="noopener" href="https://wa.me/88${esc(c.phone)}?text=${encodeURIComponent(msg(c))}">WhatsApp reminder</a><a class="btn ghost" href="tel:${esc(c.phone)}">Call</a>` : ''}</div></section>`).join('') || '<p class="empty">Nobody has money due.</p>'}<dialog class="adlg" id="duDlg"></dialog></div>`;
+    const q = $('#duQ'); if (q) q.oninput = () => { const v = q.value.trim().toLowerCase(); $('#main').querySelectorAll('.du').forEach(e => { e.hidden = !!v && !e.dataset.s.includes(v); }); };
+    $('#main').querySelectorAll('.du').forEach(el => {
+      const c = d.customers[+el.dataset.c], ids = c.orders.map(o => o.id), dl = el.querySelector('[data-dt]'), b = el.querySelector('[data-col]'); if (!b) return;
+      dl.onchange = async () => { try { await api('pos/due-date', { method: 'POST', body: { ids, date: dl.value } }); toast(dl.value ? 'Date saved' : 'Date removed'); } catch (e) { fail(e); } };
+      b.onclick = () => {
+        const g = $('#duDlg');
+        g.innerHTML = `<form class="adlg-body"><div class="adlg-head"><div><h2>Receive money</h2><p class="muted small">${esc(c.name)} · due ${money(c.due)}</p></div><button type="button" class="icon" data-x aria-label="Close">×</button></div>
+          <div class="g2"><label class="field big-amt"><span>Amount received</span><input type="number" name="amount" min="1" max="${c.due}" inputmode="numeric" value="${c.due}" required></label><label class="field"><span>Came into</span><select name="account_id"><option value="${POS.drawer.id}">Cash (outlet drawer)</option>${POS.accounts.filter(a => a.id !== POS.drawer.id).map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label></div>
+          <p class="muted small">${c.orders.length > 1 ? 'The oldest due is paid first. ' : ''}Lower the amount if only part is paid.</p><p class="err" hidden></p><button class="btn primary block">Save</button></form>`;
+        g.showModal(); g.querySelector('[data-x]').onclick = () => g.close(); const f = g.querySelector('form'); f.amount.select();
+        f.onsubmit = async e => { e.preventDefault(); const s = f.querySelector('.btn.primary'); s.disabled = true;
+          try { const r = await api('pos/collect', { method: 'POST', body: { ids, amount: f.amount.value, account_id: f.account_id.value } }); toast(`Received ${money(r.got)}. ${r.due ? 'Still due ' + money(r.due) : 'Paid in full'}`); custList = []; g.close(); posDue(head).catch(fail); }
+          catch (x) { if (x.message === 'auth') return; const er = f.querySelector('.err'); er.textContent = x.message; er.hidden = false; s.disabled = false; } };
+      };
+    });
   }
 
   // ---------- ফেরত আর বদল ----------

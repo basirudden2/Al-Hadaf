@@ -3,12 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Al Hadaf | Thobes for Jumu’ah, Eid and every day</title>
-  <meta name="description" content="Saudi, Omani, Kuwaiti and Moroccan thobes, ready-made or tailored to your measurements. Cash on delivery all over Bangladesh.">
-  <meta property="og:title" content="Al Hadaf | Thobes for Jumu’ah, Eid and every day">
-  <meta property="og:description" content="Ready-made and made-to-measure thobes. Cash on delivery all over Bangladesh.">
-  <meta property="og:image" content="https://al-hadaf.basirudden2.workers.dev/logo-light.png">
-  <meta property="og:url" content="https://al-hadaf.basirudden2.workers.dev/">
+  <title>Premium Jubba &amp; Thobe in Bangladesh | Al Hadaf — আল হাদাফ</title>
+  <link rel="canonical" href="https://alhadafbd.com/">
+  <meta name="description" content="Buy premium Arabian jubba (thobe) in Bangladesh from BDT 1,800. আল হাদাফ জুব্বা — cash on delivery nationwide, custom size available.">
+  <meta property="og:title" content="Premium Jubba &amp; Thobe in Bangladesh | Al Hadaf — আল হাদাফ">
+  <meta property="og:url" content="https://alhadafbd.com/">
+  <meta property="og:description" content="Premium Arabian jubba from BDT 1,800. Cash on delivery all over Bangladesh, custom size available.">
+  <meta property="og:image" content="https://alhadafbd.com/logo-light.png">
+  <meta property="og:site_name" content="Al Hadaf">
+  <meta property="og:locale" content="en_BD">
+  <meta property="og:locale:alternate" content="bn_BD">
+  <meta name="robots" content="index,follow">
   <meta property="og:type" content="website">
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="manifest" href="/manifest.json">
@@ -36,7 +41,7 @@
     <a class="logo" href="/#/" aria-label="Al Hadaf home">
       <picture>
         <source srcset="/logo-dark.png" media="(prefers-color-scheme: dark)">
-        <img src="/logo-light.png" alt="Al Hadaf" width="661" height="357">
+        <img src="/logo-light.png" alt="Al Hadaf — premium jubba and thobe in Bangladesh" width="661" height="357">
       </picture>
     </a>
     <div class="head-right">
@@ -94,5 +99,21 @@
 <script src="/lang.js"></script>
 <script src="/thobe.js"></script>
 <script src="/app.js"></script>
+<script>
+// Visitor hisab: IP ba naam na, sudhu random browser id. Admin > Visitors-e dekha jabe.
+(function(){try{
+  if(location.pathname.startsWith('/admin'))return;
+  var vid=localStorage.getItem('ah_vid');
+  if(!vid){vid=(crypto.randomUUID?crypto.randomUUID():Date.now()+'-'+Math.random().toString(36).slice(2));localStorage.setItem('ah_vid',vid);}
+  var last='';
+  function send(){
+    var p=location.hash&&location.hash.length>2?location.hash.slice(1):location.pathname;
+    if(p===last)return; last=p;
+    fetch('/api/visit',{method:'POST',keepalive:true,headers:{'content-type':'application/json'},body:JSON.stringify({vid:vid,path:p,ref:document.referrer||''})}).catch(function(){});
+  }
+  send(); window.addEventListener('hashchange',function(){setTimeout(send,300);});
+}catch(e){}})();
+</script>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "b3f307969f08446d957775edae67b8a4"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>

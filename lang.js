@@ -9,10 +9,10 @@ const STR = {
     announce: 'Cash on delivery all over Bangladesh. Easy size exchange within 7 days.',
     menu: 'Menu', close: 'Close', home: 'Home', items: 'items',
     sortDefault: 'Featured', sortLow: 'Price: low to high', sortHigh: 'Price: high to low',
-    heroTitle: 'Thobes made for Jumu’ah, Eid and every day',
-    heroText: 'Saudi, Omani, Kuwaiti and Moroccan cuts in breathable fabrics, sized by length so every thobe falls right.',
-    shopThobe: 'Shop thobes', shopBy: 'Shop by category',
-    newArrivals: 'New arrivals', viewAll: 'View all',
+    heroTitle: 'Premium Arabian Jubba & Thobe in Bangladesh',
+    heroText: 'Ready-made jubba for Jumu’ah, Eid and every day — Saudi, Omani, Kuwaiti and Moroccan cuts, cash on delivery all over Bangladesh.',
+    shopThobe: 'Shop jubba', shopBy: 'Shop by category',
+    newArrivals: 'New arrivals', viewAll: 'View all', allThobes: 'Arabian Jubba & Thobe Collection',
     promoTitle: 'Father and son, matching for Eid',
     promoText: 'The same Saudi Classic in two sizes, sold together as one set.',
     promoBtn: 'Shop the set',
@@ -28,7 +28,7 @@ const STR = {
     materials: 'Materials', care: 'Care', deliveryExchange: 'Delivery and exchange',
     careList: ['Wash separately in cool water', 'Do not bleach', 'Do not tumble dry', 'Iron on medium heat', 'Do not iron over buttons'],
     deliveryText: (a, b) => `Inside Dhaka ${a}, 1–2 days. Outside Dhaka ${b}, 2–4 days. Unused items can be exchanged for another size within 7 days.`,
-    related: 'You may also like',
+    related: 'You may also like', allProducts: 'All products', currentProduct: 'Viewing',
     added: n => `${n} added to cart`,
     cartTitle: 'Your cart', cartEmpty: 'Your cart is empty.', continueShopping: 'Continue shopping',
     subtotal: 'Subtotal', deliveryCharge: 'Delivery charge', total: 'Total',
@@ -53,13 +53,14 @@ const STR = {
     rights: 'All rights reserved.', notFound: 'This page could not be found.', backHome: 'Back to home',
     pages: {
       'size-guide': 'Size guide', shipping: 'Shipping policy', exchange: 'Exchange and refund',
-      privacy: 'Privacy policy', about: 'About us', contact: 'Contact us'
+      privacy: 'Privacy policy', about: 'About', contact: 'Contact'
     },
-    sizeIntro: 'Our thobe sizes are based on length in inches, measured from shoulder to hem. Find your height below. If you are between two sizes, choose the larger one.',
-    sizeCols: ['Size', 'Length', 'Chest', 'Your height'],
+    sizeIntro: 'Our thobe sizes are based on length in inches (measured from shoulder to hem) and garment chest. Designed in a comfortable Relaxed Arabian Fit. Find your height and weight below to pick your ideal size. Custom size (made to measure) is BDT 2,100.',
+    sizeCols: ['Size', 'Length', 'Chest (garment)', 'Collar', 'Sleeve', 'Your height', 'Approx. weight'],
+    sizeNotes: '<h2>Important sizing notes</h2><ul><li><strong>Garment chest:</strong> chest measurements are the actual garment (full round), not your body size. For a comfortable Arabian fit, choose a size about 4" larger than your body chest.</li><li><strong>Ankle-length fit:</strong> if you prefer your jubba strictly above the ankles, consider sizing down in length or ordering Custom Size (made to measure, BDT 2,100).</li><li><strong>Need 50" length?</strong> For height 5\'0"–5\'2", 50-inch length is custom-made (made to measure, BDT 2,100).</li><li><strong>Between sizes?</strong> If you have a broader build or prefer a looser drape, choose the larger size.</li></ul>',
     pageText: {
       shipping: '<p>We deliver all over Bangladesh through trusted courier partners. Orders inside Dhaka usually arrive in 1–2 days, and outside Dhaka in 2–4 days.</p><p>After you order, we call to confirm before dispatch. Delivery charge is shown at checkout.</p>',
-      exchange: '<p>If the size does not fit, you can exchange an unused item with its tags within 7 days of delivery. Contact us on WhatsApp with your order number.</p><p>If an item arrives damaged or wrong, tell us within 48 hours and we will replace it at no cost.</p>',
+      exchange: '<p>If the size does not fit, you can exchange an unused item with its tags within 7 days of delivery. Contact us on WhatsApp with your order number.</p><p>If an item arrives damaged or wrong, tell us within 48 hours and we will replace it at no cost.</p><h2>Courier cost</h2><ul><li>If the return is because of our mistake (wrong item, wrong size sent or damaged item), we pay the courier cost.</li><li>If the size does not fit, you change your mind or you have another personal reason, the customer pays the courier cost.</li></ul><h2>Refund</h2><p>With cash on delivery, you do not pay in advance. If you return the parcel at the time of delivery, you do not pay for the product, only the courier cost. If the return is because of our mistake, we pay that cost too.</p>',
       privacy: '<p>We use your name, phone number and address only to deliver your order and contact you about it. We never sell or share your information with anyone except our courier partner.</p>',
       about: '<p>Al Hadaf means “the goal”. We make thobes for Bangladeshi men who want clothing for prayer and celebration that is comfortable, modest and made with care.</p><p>Every piece is checked by hand before it leaves us.</p>',
       contact: '<p>Call or message us, we usually reply within an hour.</p>'
@@ -74,10 +75,10 @@ const STR = {
     announce: 'সারা বাংলাদেশে ক্যাশ অন ডেলিভারি। ৭ দিনের মধ্যে সহজ সাইজ এক্সচেঞ্জ।',
     menu: 'মেনু', close: 'বন্ধ করুন', home: 'হোম', items: 'টি পণ্য',
     sortDefault: 'বাছাই করা', sortLow: 'দাম: কম থেকে বেশি', sortHigh: 'দাম: বেশি থেকে কম',
-    heroTitle: 'জুমা, ঈদ আর প্রতিদিনের জুব্বা',
-    heroText: 'সৌদি, ওমানি, কুয়েতি আর মরোক্কান কাট, আরামদায়ক কাপড়ে। লম্বা অনুযায়ী সাইজ, তাই প্রতিটি জুব্বা ঠিকঠাক মানায়।',
+    heroTitle: 'বাংলাদেশে প্রিমিয়াম আরবিয়ান জুব্বা',
+    heroText: 'জুমা, ঈদ আর প্রতিদিনের জন্য রেডিমেড জুব্বা — সৌদি, ওমানি, কুয়েতি আর মরোক্কান কাট, সারা বাংলাদেশে ক্যাশ অন ডেলিভারি।',
     shopThobe: 'জুব্বা দেখুন', shopBy: 'ক্যাটাগরি',
-    newArrivals: 'নতুন এসেছে', viewAll: 'সব দেখুন',
+    newArrivals: 'নতুন এসেছে', viewAll: 'সব দেখুন', allThobes: 'আরবিয়ান জুব্বা কালেকশন',
     promoTitle: 'বাবা-ছেলে, ঈদে একই সাজে',
     promoText: 'একই সৌদি ক্লাসিক, দুই সাইজে, এক সেটে।',
     promoBtn: 'সেটটি দেখুন',
@@ -93,7 +94,7 @@ const STR = {
     materials: 'কাপড়', care: 'যত্ন', deliveryExchange: 'ডেলিভারি ও এক্সচেঞ্জ',
     careList: ['আলাদা করে ঠান্ডা পানিতে ধুয়ে নিন', 'ব্লিচ ব্যবহার করবেন না', 'ড্রায়ারে শুকাবেন না', 'মাঝারি তাপে ইস্ত্রি করুন', 'বোতামের উপর ইস্ত্রি করবেন না'],
     deliveryText: (a, b) => `ঢাকার ভেতরে ${a}, ১–২ দিনে। ঢাকার বাইরে ${b}, ২–৪ দিনে। অব্যবহৃত পণ্য ৭ দিনের মধ্যে অন্য সাইজে বদলানো যাবে।`,
-    related: 'আরও দেখুন',
+    related: 'আরও দেখুন', allProducts: 'সব প্রোডাক্ট', currentProduct: 'এটি দেখছেন',
     added: n => `${n} কার্টে যোগ হয়েছে`,
     cartTitle: 'আপনার কার্ট', cartEmpty: 'আপনার কার্ট খালি।', continueShopping: 'কেনাকাটা চালিয়ে যান',
     subtotal: 'সাবটোটাল', deliveryCharge: 'ডেলিভারি চার্জ', total: 'মোট',
@@ -120,11 +121,12 @@ const STR = {
       'size-guide': 'সাইজ গাইড', shipping: 'ডেলিভারি নীতি', exchange: 'এক্সচেঞ্জ ও রিফান্ড',
       privacy: 'গোপনীয়তা নীতি', about: 'আমাদের কথা', contact: 'যোগাযোগ'
     },
-    sizeIntro: 'আমাদের জুব্বার সাইজ মানে লম্বা (ইঞ্চি), কাঁধ থেকে নিচ পর্যন্ত। নিচে আপনার উচ্চতা মিলিয়ে নিন। দুই সাইজের মাঝামাঝি হলে বড়টা নিন।',
-    sizeCols: ['সাইজ', 'লম্বা', 'বুক', 'আপনার উচ্চতা'],
+    sizeIntro: 'আমাদের জুব্বার সাইজ মানে লম্বা (ইঞ্চি, কাঁধ থেকে নিচ পর্যন্ত) ও জুব্বার বুকের মাপ। আরামদায়ক Relaxed Arabian Fit। নিচে উচ্চতা ও ওজন মিলিয়ে সাইজ বেছে নিন। কাস্টম সাইজ (নিজের মাপে) ২,১০০ টাকা।',
+    sizeCols: ['সাইজ', 'লম্বা', 'বুক (জুব্বা)', 'কলার', 'হাতা', 'আপনার উচ্চতা', 'আনুমানিক ওজন'],
+    sizeNotes: '<h2>জরুরি নোট</h2><ul><li><strong>জুব্বার বুক:</strong> বুকের মাপ জুব্বার আসল মাপ (পুরো ঘের), শরীরের মাপ নয়। আরামদায়ক ফিটের জন্য শরীরের বুকের চেয়ে প্রায় ৪ ইঞ্চি বড় সাইজ নিন।</li><li><strong>টাখনুর উপরে:</strong> জুব্বা টাখনুর উপরে পরতে চাইলে লম্বায় এক সাইজ ছোট নিন, অথবা কাস্টম সাইজ (নিজের মাপে, ২,১০০ টাকা) অর্ডার করুন।</li><li><strong>৫০ ইঞ্চি লম্বা লাগবে?</strong> উচ্চতা ৫\'০"–৫\'২" হলে ৫০ ইঞ্চি লম্বা কাস্টম বানাতে হবে (নিজের মাপে, ২,১০০ টাকা)।</li><li><strong>দুই সাইজের মাঝামাঝি?</strong> শরীর ভারী হলে বা ঢিলেঢালা পছন্দ হলে বড় সাইজটা নিন।</li></ul>',
     pageText: {
       shipping: '<p>বিশ্বস্ত কুরিয়ারের মাধ্যমে সারা বাংলাদেশে ডেলিভারি দিই। ঢাকার ভেতরে সাধারণত ১–২ দিনে, ঢাকার বাইরে ২–৪ দিনে পৌঁছায়।</p><p>অর্ডারের পর পাঠানোর আগে আমরা ফোন করে কনফার্ম করি। ডেলিভারি চার্জ চেকআউটে দেখানো হয়।</p>',
-      exchange: '<p>সাইজ না মিললে ডেলিভারির ৭ দিনের মধ্যে ট্যাগসহ অব্যবহৃত পণ্য বদলে নিতে পারবেন। অর্ডার নম্বর দিয়ে WhatsApp-এ যোগাযোগ করুন।</p><p>পণ্য ক্ষতিগ্রস্ত বা ভুল এলে ৪৮ ঘণ্টার মধ্যে জানান, আমরা বিনা খরচে বদলে দেব।</p>',
+      exchange: '<p>সাইজ না মিললে ডেলিভারির ৭ দিনের মধ্যে ট্যাগসহ অব্যবহৃত পণ্য বদলে নিতে পারবেন। অর্ডার নম্বর দিয়ে WhatsApp-এ যোগাযোগ করুন।</p><p>পণ্য ক্ষতিগ্রস্ত বা ভুল এলে ৪৮ ঘণ্টার মধ্যে জানান, আমরা বিনা খরচে বদলে দেব।</p><h2>কুরিয়ার খরচ</h2><ul><li>আমাদের ভুলে (ভুল পণ্য, ভুল সাইজ বা নষ্ট পণ্য) ফেরত এলে কুরিয়ার খরচ আমরা দেব।</li><li>সাইজ না মেলা, পছন্দ না হওয়া বা অন্য কোনো ব্যক্তিগত কারণে হলে কুরিয়ার খরচ গ্রাহক দেবেন।</li></ul><h2>রিফান্ড</h2><p>ক্যাশ অন ডেলিভারিতে আগে কোনো টাকা দিতে হয় না। ডেলিভারির সময় পার্সেল ফেরত দিলে পণ্যের দাম দিতে হবে না, শুধু কুরিয়ার খরচ দিতে হবে। আমাদের ভুলে ফেরত হলে সেই খরচও আমরা দেব।</p>',
       privacy: '<p>আপনার নাম, ফোন নম্বর আর ঠিকানা শুধু অর্ডার ডেলিভারি আর যোগাযোগের জন্য ব্যবহার করি। কুরিয়ার ছাড়া কারও সাথে আপনার তথ্য শেয়ার বা বিক্রি করি না।</p>',
       about: '<p>আল হাদাফ মানে “লক্ষ্য”। নামাজ আর উৎসবের জন্য আরামদায়ক, শালীন আর যত্নে তৈরি জুব্বা আমরা বানাই বাংলাদেশের মানুষের জন্য।</p><p>পাঠানোর আগে প্রতিটি পিস হাতে যাচাই করা হয়।</p>',
       contact: '<p>ফোন বা মেসেজ দিন, সাধারণত এক ঘণ্টার মধ্যে উত্তর দিই।</p>'
@@ -134,17 +136,17 @@ const STR = {
 
 // ===== সাইজ গাইড টেবিল — নিজের মাপ দিয়ে বদলে নিন =====
 const SIZE_CHART = [
-  ['XS/52', '52"', '40"', '5\'0" – 5\'3"'],
-  ['S/54', '54"', '42"', '5\'3" – 5\'5"'],
-  ['M/56', '56"', '44"', '5\'5" – 5\'7"'],
-  ['L/58', '58"', '46"', '5\'7" – 5\'9"'],
-  ['XL/60', '60"', '48"', '5\'9" – 5\'11"'],
-  ['2XL/62', '62"', '50"', '5\'11" – 6\'2"']
+  ['XS/52', '52"', '40"', '15.5"', '23"', '5\'3" – 5\'4"', '53–62 kg'],
+  ['S/54', '54"', '42"', '16"', '24"', '5\'5" – 5\'6"', '62–72 kg'],
+  ['M/56', '56"', '44"', '16.5"', '25"', '5\'7" – 5\'8"', '72–82 kg'],
+  ['L/58', '58"', '46"', '17"', '25.5"', '5\'9" – 5\'10"', '82–92 kg'],
+  ['XL/60', '60"', '48"', '17.5"', '26"', '5\'11" – 6\'0"', '92–102 kg'],
+  ['2XL/62', '62"', '50"', '18"', '26.5"', '6\'1" – 6\'2"', '102–112 kg']
 ];
 
 // ===== v4: নতুন ফিচারের লেখা (নিজের মাপে জুব্বা, গ্যালারি, চ্যাট, অর্ডার ট্র্যাক) =====
 Object.assign(STR.en, {
-  customNav: 'Custom thobe', galleryNav: 'Gallery', trackNav: 'Track order', followUs: 'Follow us',
+  customNav: 'Custom size', customBadge: 'Made to measure', galleryNav: 'Gallery', trackNav: 'Track order', followUs: 'Follow us',
   customTitle: 'Make a thobe to your measurements',
   customIntro: 'Choose the fabric and style, give us your size, and our tailors make it for you.',
   stepFabric: 'Fabric', stepStyle: 'Style', stepFit: 'Size', stepReview: 'Review',
@@ -194,7 +196,7 @@ Object.assign(STR.en, {
 });
 
 Object.assign(STR.bn, {
-  customNav: 'নিজের মাপে', galleryNav: 'গ্যালারি', trackNav: 'অর্ডার ট্র্যাক', followUs: 'আমাদের ফলো করুন',
+  customNav: 'নিজের মাপে জুব্বা', customBadge: 'কাস্টম সাইজ', galleryNav: 'গ্যালারি', trackNav: 'অর্ডার ট্র্যাক', followUs: 'আমাদের ফলো করুন',
   customTitle: 'নিজের মাপে জুব্বা বানান',
   customIntro: 'কাপড় আর স্টাইল বেছে নিন, মাপ দিন, আমাদের দর্জি আপনার জন্য বানিয়ে দেবে।',
   stepFabric: 'কাপড়', stepStyle: 'স্টাইল', stepFit: 'সাইজ', stepReview: 'রিভিউ',

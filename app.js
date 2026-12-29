@@ -3,7 +3,9 @@
   'use strict';
   // /p/AH-1001 বা /c/thobe লিংক (Google আর শেয়ারের জন্য) এলে অ্যাপের পেজে নিয়ে যাওয়া
   const pathRoute = location.pathname.match(/^\/(p|c)\/([^/]+)\/?$/);
-  if (pathRoute && !location.hash) history.replaceState(null, '', '/#/' + pathRoute[1] + '/' + pathRoute[2]);
+  const pageRoute = location.pathname.match(/^\/(custom|gallery|about|contact|privacy|exchange|shipping|size-guide)\/?$/);
+  if (!location.hash && pathRoute) history.replaceState(null, '', '/#/' + pathRoute[1] + '/' + pathRoute[2]);
+  else if (!location.hash && pageRoute) history.replaceState(null, '', '/#/' + (['custom', 'gallery'].includes(pageRoute[1]) ? pageRoute[1] : 'page/' + pageRoute[1]));
 
   const $ = (s, el = document) => el.querySelector(s);
   const LANG_KEY = 'alhadaf_lang';
@@ -18,10 +20,9 @@
     set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
   };
 
-  // আগে বেছে না থাকলে বাংলাদেশের সময় অঞ্চল বা বাংলা ব্রাউজার হলে বাংলায় খোলে
+  // নতুন ভিজিটরের জন্য English default; toggle-এ বেছে নিলে সেই ভাষাই মনে থাকে
   const savedLang = store.get(LANG_KEY);
-  let lang = savedLang === 'bn' || savedLang === 'en' ? savedLang
-    : ((Intl.DateTimeFormat().resolvedOptions().timeZone || '') === 'Asia/Dhaka' || /^bn/i.test(navigator.language || '')) ? 'bn' : 'en';
+  let lang = savedLang === 'bn' || savedLang === 'en' ? savedLang : 'en';
   let SHOP = { whatsapp: '', phone: '', email: '', bkash: '', facebook: '', instagram: '', messenger: '', youtube: '', tiktok: '', address: { en: '', bn: '' }, deliveryInside: 0, deliveryOutside: 0, announce: { en: '', bn: '' } };
   let CUSTOM = null;
   let GALLERY = [];
@@ -147,7 +148,7 @@
     : `<img src="${esc(src)}" alt="${esc(alt || '')}" loading="${eager ? 'eager' : 'lazy'}" decoding="async">`;
   function media(p, v = 0, small) {
     const src = p.images && typeof v === 'number' ? p.images[v] : null;
-    if (src) return imgTag(src, L(p.name), small);
+    if (src) return imgTag(src, [L(p.color), L(p.name), 'jubba'].filter(Boolean).join(' '), small);
     return `<div class="ph">${art(p, typeof v === 'string' ? v : 'front')}</div>`;
   }
   const priceHtml = p => p.compare
@@ -159,9 +160,10 @@
   const stockOf = p => p.sizes.reduce((n, z) => n + Math.max(0, z.stock), 0);
   const siblingsOf = p => { const g = PRODUCTS.filter(x => x.group === p.group); return g.length ? g : [p]; };
   const pctOff = p => p.compare && p.compare > p.price ? Math.round((1 - p.price / p.compare) * 100) : 0;
+  const pctOffLabel = p => { const v = p.compare && p.compare > p.price ? (1 - p.price / p.compare) * 100 : 0; return v ? String(Math.round(v * 10) / 10).replace(/\.0$/, '') : ''; };
   const bagIcon = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h14l-1 12H6L5 8Z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8M12 11.5v5M9.5 14h5" stroke-linecap="round"/></svg>';
-  function card(p, open) {
-    const sib = siblingsOf(p), out = stockOf(p) === 0, off = pctOff(p);
+  function card(p, open, solo) {
+    const sib = solo ? [p] : siblingsOf(p), out = stockOf(p) === 0, off = pctOff(p);
     const alt = p.images && p.images[1] ? `<div class="card-alt">${media(p, 1, true)}</div>` : '';
     return `<div class="card-wrap pc" data-card="${esc(p.id)}">
       <div class="pc-media">
@@ -178,7 +180,7 @@
         ${sib.length > 1 ? `<button class="pc-colors" data-colors aria-expanded="${!!open}">${t('colorsN', sib.length)}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
           <div class="pc-sw" ${open ? '' : 'hidden'}>${sib.map(x => `<button class="pc-dot" data-swap="${esc(x.id)}" style="--sw:${esc(x.color.hex)}" aria-label="${esc(L(x.color))}" title="${esc(L(x.color))}" aria-current="${x.id === p.id}"></button>`).join('')}<span class="pc-cname">${esc(L(p.color))}</span></div>`
           : `<p class="pc-sub">${esc(L(p.color))}</p>`}
-        <p class="pc-price"><strong>${money(p.price)}</strong>${off ? ` <s>${money(p.compare)}</s> <em>${off}% ${t('off')}</em>` : ''}</p>
+        <p class="pc-price"><strong>${money(p.price)}</strong>${off ? ` <s>${money(p.compare)}</s> <em>${pctOffLabel(p)}% ${t('off')}</em>` : ''}</p>
         ${p.rating ? `<p class="card-rating">${starsHtml(p.rating.avg, 'sm')}<span>(${p.rating.count})</span></p>` : ''}
       </div>
     </div>`;
@@ -256,14 +258,19 @@
     </section>`;
   }
 
+
+  const tutorialVideo = () => `<div class="tutorial">
+    <h2>${lang === 'bn' ? 'কীভাবে নিজের মাপে জুব্বা অর্ডার করবেন' : 'How to order a custom-size thobe'}</h2>
+    <p>${lang === 'bn' ? 'ভিডিওতে ক্লিক করে ধাপে ধাপে দেখুন' : 'Tap the video to watch step by step'}</p>
+    <button type="button" class="tutorial-btn" data-tutorial aria-label="Play tutorial video">
+      <img src="/custom-tutorial-poster.jpg" alt="How to order a custom-size jubba from Al Hadaf" loading="lazy" width="540" height="960">
+      <span class="tutorial-play"><span>▶</span></span>
+    </button></div>`;
+
   // ---------- pages ----------
   function pageHome() {
-    const tiles = CATEGORIES.filter(c => c.tile).map(c => {
-      const p = PRODUCTS.find(x => x.cat === c.id);
-      return `<a class="tile" href="#/c/${c.id}"><div class="tile-media">${p ? media(p, 0) : ''}</div><span>${esc(L(c.name))}</span></a>`;
-    }).join('');
-    const newOnes = PRODUCTS.filter(p => p.isNew);
-    const fresh = byDesign(newOnes.length ? newOnes : PRODUCTS).slice(0, 4);
+    // Category section hidden for now (no stock in categories) — show every product individually on homepage
+    const fresh = PRODUCTS;
     const combo = PRODUCTS.find(p => p.cat === 'father-son');
     return `
     ${topGallery()}
@@ -275,17 +282,13 @@
           <a class="btn btn-dark" href="#/c/thobe">${t('shopThobe')}</a>
         </div>
         <div class="hero-mark" aria-hidden="true">
-          <picture><source srcset="/mark-dark.png" media="(prefers-color-scheme: dark)"><img src="/mark-light.png" alt="" width="661" height="276"></picture>
+          <picture><source srcset="/logo-dark.png" media="(prefers-color-scheme: dark)"><img src="/logo-light.png" alt="Al Hadaf" width="661" height="357"></picture>
         </div>
       </div>
     </section>`}
     <section class="wrap block">
-      <h2 class="block-title">${t('shopBy')}</h2>
-      <div class="tiles">${tiles}</div>
-    </section>
-    <section class="wrap block">
-      <div class="block-head"><h2 class="block-title">${t('newArrivals')}</h2><a class="link" href="#/c/all">${t('viewAll')}</a></div>
-      ${fresh.length ? `<div class="grid">${fresh.map(p => card(p)).join('')}</div>` : `<p class="muted">${t('emptyList')}</p>`}
+      <div class="block-head"><h2 class="block-title">${t('allThobes')}</h2></div>
+      ${fresh.length ? `<div class="grid">${fresh.map(p => card(p, false, true)).join('')}</div>` : `<p class="muted">${t('emptyList')}</p>`}
     </section>
     ${combo ? `<section class="wrap block"><div class="promo">
       <div class="promo-media">${media(combo, 0)}</div>
@@ -293,10 +296,10 @@
     </div></section>` : ''}
     ${CUSTOM ? `<section class="wrap block"><div class="custom-promo">
       <div class="cp-swatches" aria-hidden="true">${CUSTOM.fabrics.slice(0, 4).map(f => `<span style="--sw:${esc(f.hex)}">${f.image ? `<img src="${esc(f.image)}" alt="" loading="lazy">` : ''}</span>`).join('')}</div>
-      <div class="cp-copy"><h2>${t('customPromoTitle')}</h2><p>${t('customPromoText')}</p>
+      <div class="cp-copy"><span class="cp-badge">${t('customBadge')}</span><h2>${t('customPromoTitle')}</h2><p>${t('customPromoText')}</p>
         <p class="promo-price">${t('from')} ${money(CUSTOM.basePrice + Math.min(...CUSTOM.fabrics.map(f => f.add)))}</p>
-        <a class="btn btn-dark" href="#/custom">${t('customPromoBtn')}</a></div>
-    </div></section>` : ''}
+        <a class="btn btn-dark cp-btn" href="#/custom">${t('customPromoBtn')} →</a></div>
+    </div>${tutorialVideo()}</section>` : ''}
     ${recentBlock()}
     <section class="wrap trust">${STR[lang].trust.map(([h, s]) => `<div><h3>${h}</h3><p>${s}</p></div>`).join('')}</section>`;
   }
@@ -387,8 +390,8 @@
           ${SHOP.bundleMin >= 2 && SHOP.bundlePct ? `<p class="bundle-note">${t('bundleNote', SHOP.bundleMin, SHOP.bundlePct)}</p>` : ''}
           ${p.rating ? `<button class="pdp-rating" data-scroll="reviews">${starsHtml(p.rating.avg)}<span>${p.rating.avg} · ${t('reviewsCount', p.rating.count)}</span></button>` : ''}
 
-          <p class="opt-label">${t('color')}: <strong>${esc(L(p.color))}</strong></p>
-          ${siblings.length > 1 ? `<div class="swatches">${siblings.map(s => `<a class="swatch" href="#/p/${s.id}" style="--sw:${s.color.hex}" aria-label="${esc(L(s.color))}" ${s.id === p.id ? 'aria-current="true"' : ''}></a>`).join('')}</div>` : ''}
+          <p class="opt-label">${t('allProducts')}</p>
+          <div class="pdp-all">${PRODUCTS.map(x => `<a class="pdp-all-card ${x.id === p.id ? 'is-current' : ''}" href="#/p/${x.id}" ${x.id === p.id ? 'aria-current="true"' : ''}>${x.id === p.id ? `<span class="pdp-all-badge">${t('currentProduct')}</span>` : ''}<span class="pdp-all-media">${media(x, 0, true)}</span><span class="pdp-all-name">${esc(L(x.name))}</span><span class="pdp-all-color">${esc(L(x.color))} · ${esc(x.id)}</span><span class="pdp-all-price">${money(x.price)}</span></a>`).join('')}</div>
 
           <div class="opt-row"><p class="opt-label">${t('size')} <span class="fs-hint" data-fs-hint hidden></span></p>${(p.shape === 'thobe' || p.shape === 'combo') && p.sizes.length > 1 ? `<span class="size-links"><button class="link link-btn fs-btn" data-findsize>${t('findSize')}</button><a class="link" href="#/page/size-guide">${t('sizeGuide')}</a></span>` : ''}</div>
           <div class="sizes">${p.sizes.map(s => `<button class="size ${s.stock > 0 ? '' : 'out'}" data-size="${s.id}" aria-pressed="${p.sizes.length === 1 && s.stock > 0}" ${s.stock > 0 ? '' : `title="${t('soldOut')}" aria-label="${esc(s.label)}, ${t('soldOut')}"`}>${sizeHtml(s)}</button>`).join('')}</div>
@@ -407,7 +410,7 @@
             <a class="link wa-ask" target="_blank" rel="noopener" href="${waLink(`${L(p.name)} (${p.id}), ${L(p.color)}`)}">${icon('whatsapp', 16)}${t('orderWa')}</a>
             <button class="link link-btn" data-chat>${icon('chat', 16)}${t('chatTitle')}</button>
           </div>
-          ${CUSTOM && p.shape === 'thobe' ? `<a class="custom-cta" href="#/custom">${t('customFromProduct')}</a>` : ''}
+          ${CUSTOM && p.shape === 'thobe' ? `<a class="custom-cta" href="#/custom"><span class="cp-badge">${t('customBadge')}</span><strong>${t('customFromProduct')}</strong><span class="custom-cta-arrow">→</span></a>` : ''}
           <div class="share-row"><span class="muted small">${t('share')}</span>
             <a class="share fb" href="https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(location.origin + '/p/' + p.id)}" target="_blank" rel="noopener" aria-label="Facebook">${icon('facebook', 18)}</a>
             <a class="share wa" href="https://wa.me/?text=${encodeURIComponent(L(p.name) + ' ' + location.origin + '/p/' + p.id)}" target="_blank" rel="noopener" aria-label="WhatsApp">${icon('whatsapp', 18)}</a>
@@ -476,7 +479,7 @@
     let body;
     if (slug === 'size-guide') {
       const cols = STR[lang].sizeCols;
-      body = `<p>${t('sizeIntro')}</p><div class="table-scroll"><table><thead><tr>${cols.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${SIZE_CHART.map(r => `<tr>${r.map(x => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+      body = `<p>${t('sizeIntro')}</p><div class="table-scroll"><table><thead><tr>${cols.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${SIZE_CHART.map(r => `<tr>${r.map(x => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${t('sizeNotes') || ''}`;
     } else if (slug === 'contact') {
       const row = (k, href, label) => `<li><a href="${esc(href)}" ${/^https?:/.test(href) ? 'target="_blank" rel="noopener"' : ''}><span class="ci-ic soc-${k}">${icon(k)}</span>${esc(label)}</a></li>`;
       body = STR[lang].pageText.contact + `<ul class="contact-list">
@@ -503,7 +506,7 @@
     if (cu && fabricOf(cu.fabric)) return;
     const sm = savedMeas();
     cu = { fabric: CUSTOM.fabrics[0].id, opts: Object.fromEntries(CUSTOM.groups.map(g => [g.key, 0])), fit: sm ? 'measure' : 'standard', size: '',
-      meas: (sm && sm.meas) || {}, fitPref: (sm && sm.fitPref) || 'regular', note: '', qty: 1, step: 1, remember: !!sm };
+      meas: (sm && sm.meas) || {}, fitPref: (sm && sm.fitPref) || 'regular', note: '', qty: 1, step: 1, remember: !!sm, profName: (sm && sm.name) || '', profPhone: (sm && sm.phone) || '' };
   }
 
   function pageCustom() {
@@ -555,7 +558,14 @@
         <div class="opt-row"><p class="opt-label">${t('size')} <span class="fs-hint" data-fs-hint hidden></span></p><span class="size-links"><button type="button" class="link link-btn fs-btn" data-findsize>${t('findSize')}</button><a class="link" href="#/page/size-guide">${t('sizeGuide')}</a></span></div>
         <div class="sizes">${CUSTOM.sizes.map(z => `<button type="button" class="size" data-csize="${esc(z)}" aria-pressed="${cu.size === z}">${esc(z)}</button>`).join('')}</div>
       </div>
-      <div id="cuMeas" ${cu.fit === 'measure' ? '' : 'hidden'}>
+<div id="cuMeas" ${cu.fit === 'measure' ? '' : 'hidden'}>
+        <details class="meas-guide"><summary>${lang === 'bn' ? '📏 মাপ নেওয়ার গাইড — কীভাবে মাপবেন' : '📏 Measurement guide — how to measure'}</summary>
+          <div class="mg-body">
+          <svg viewBox="0 0 120 150" class="mg-svg" role="img" aria-label="measurement diagram"><path d="M45 12 h30 l6 14 14 34 -12 5 -5-16 v82 h-36 v-82 l-5 16 -12-5 14-34 z" fill="none" stroke="currentColor" stroke-width="2"/><line x1="42" y1="42" x2="78" y2="42" stroke="#e07b24" stroke-width="2" stroke-dasharray="3 2"/><line x1="60" y1="14" x2="60" y2="131" stroke="#e07b24" stroke-width="1.5" stroke-dasharray="3 2"/><line x1="78" y1="28" x2="92" y2="58" stroke="#e07b24" stroke-width="1.5" stroke-dasharray="3 2"/></svg>
+          <ul>${(lang === 'bn' ? ['লম্বা: কাঁধের উপর থেকে গোড়ালির উপরে পর্যন্ত','বুক: বুকের সবচেয়ে চওড়া অংশ ঘিরে','কাঁধ: এক কাঁধের হাড় থেকে অন্য কাঁধ','হাতা: কাঁধ থেকে কবজি পর্যন্ত','গলা: গলার চারপাশে আরাম করে','টেপ টানটান রাখবেন না, সোজা হয়ে দাঁড়িয়ে মাপুন'] : ['Length: top of shoulder down to above the ankle','Chest: around the widest part of the chest','Shoulder: shoulder bone to shoulder bone','Sleeve: shoulder point to wrist','Neck: around the neck, comfortably loose','Keep the tape level, stand straight, do not pull tight']).map(x => `<li>${x}</li>`).join('')}</ul>
+          </div></details>
+        <div class="g2 meas-prof"><label class="field"><span>${lang === 'bn' ? 'আপনার নাম (মাপ সেভের জন্য)' : 'Your name (to save measurements)'}</span><input name="profName" value="${esc(cu.profName)}" autocomplete="name"></label>
+        <label class="field"><span>${lang === 'bn' ? 'মোবাইল (মাপ সেভের জন্য)' : 'Mobile (to save measurements)'}</span><input name="profPhone" type="tel" inputmode="numeric" value="${esc(cu.profPhone)}" autocomplete="tel" placeholder="01XXXXXXXXX"></label></div>
         <div class="meas-grid">${measInputs}</div>
         <fieldset class="cu-group"><legend>${t('fitPref')}</legend><div class="chip-opts">${Object.entries(STR[lang].fits).map(([k, l]) =>
           `<label class="chip-opt"><input type="radio" name="fitPref" value="${k}" ${cu.fitPref === k ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></fieldset>
@@ -563,13 +573,13 @@
       </div>
       <p class="error" id="cuErr3" hidden></p>`;
     const reviewBody = `<label class="field"><span>${t('customNote')}</span><textarea name="note" placeholder="${t('customNotePh')}">${esc(cu.note)}</textarea></label>
-      <ul class="cu-notes muted small"><li>${t('customLead', CUSTOM.leadDays)}</li><li>${t('customNoReturn')}</li></ul>
+      <ul class="cu-notes muted small"><li>${t('customLead', CUSTOM.leadDays)}</li><li>${lang === 'bn' ? 'আনুমানিক ডেলিভারি' : 'Estimated delivery'}: <strong>${new Date(Date.now() + (CUSTOM.leadDays || 7) * 864e5).toLocaleDateString(lang === 'bn' ? 'bn-BD' : 'en-GB', { day: 'numeric', month: 'short' })} – ${new Date(Date.now() + ((CUSTOM.leadDays || 7) + 3) * 864e5).toLocaleDateString(lang === 'bn' ? 'bn-BD' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</strong></li><li>${t('customNoReturn')}</li></ul>
       <div class="buy-row"><div class="qty"><button type="button" data-cq="-1" aria-label="−">−</button><span id="cuQty">${cu.qty}</span><button type="button" data-cq="1" aria-label="+">+</button></div>
         <button type="button" class="btn btn-dark" id="cuAdd">${t('customAdd')}</button></div>
       <p class="error" id="cuErr" hidden></p>`;
     return `<div class="wrap page custom-page">
       <nav class="crumbs"><a href="#/">${t('home')}</a><span>/</span><span>${t('customNav')}</span></nav>
-      <div class="cu-intro"><h1>${t('customTitle')}</h1><p class="muted">${t('customIntro')}</p></div>
+      <div class="cu-intro"><h1>${t('customTitle')}</h1><p class="muted">${t('customIntro')}</p></div>${tutorialVideo()}
       <form class="cu-grid" id="cuForm" novalidate>
         <aside class="cu-preview"><div class="cu-art" id="cuArt"></div><div class="cu-sum" id="cuSum"></div></aside>
         <div class="cu-steps">
@@ -622,7 +632,9 @@
         <p class="row"><span>${t('tailoring')}</span><span>${money(pr.base)}</span></p>
         ${pr.fabric ? `<p class="row"><span>${t('fabricL')}</span><span>+${money(pr.fabric)}</span></p>` : ''}
         ${pr.extras ? `<p class="row"><span>${t('extras')}</span><span>+${money(pr.extras)}</span></p>` : ''}
-        <p class="row total"><span>${t('perPiece')}</span><span>${money(pr.unit)}</span></p>`;
+        <p class="row total"><span>${t('perPiece')}</span><span>${money(pr.unit)}</span></p>
+        ${cu.qty > 1 ? `<p class="row"><span>× ${cu.qty}</span><span>${money(pr.unit * cu.qty)}</span></p>` : ''}
+        <p class="row muted small"><span>${lang === 'bn' ? 'অগ্রিম (৫০%, ঐচ্ছিক)' : 'Advance (50%, optional)'}</span><span>${money(Math.round(pr.unit * cu.qty / 2))}</span></p>`;
       $('#cuVal1').textContent = L(f.name);
       $('#cuVal2').textContent = CUSTOM.groups.map(g => optName(g, cu)).slice(0, 2).join(', ');
       $('#cuVal3').innerHTML = sizeTxt;
@@ -651,6 +663,8 @@
       const n = e.target.name;
       if (n && n.startsWith('m-')) { cu.meas[n.slice(2)] = e.target.value.trim(); $('#cuErr3').hidden = true; }
       if (n === 'note') cu.note = e.target.value;
+      if (n === 'profName') cu.profName = e.target.value;
+      if (n === 'profPhone') cu.profPhone = e.target.value;
     });
     form.addEventListener('click', e => {
       const pr = e.target.closest('[data-preset]');
@@ -683,7 +697,7 @@
         if (err) { $('#cuErr').textContent = err; $('#cuErr').hidden = false; return; }
         const item = { fabric: cu.fabric, opts: { ...cu.opts }, fit: cu.fit, fitPref: cu.fitPref, note: cu.note.trim() };
         if (cu.fit === 'standard') item.size = cu.size; else item.meas = { ...cu.meas };
-        if (cu.fit === 'measure') { if (cu.remember) store.set(MEAS_KEY, JSON.stringify({ meas: cu.meas, fitPref: cu.fitPref })); else store.set(MEAS_KEY, ''); }
+        if (cu.fit === 'measure') { if (cu.remember) store.set(MEAS_KEY, JSON.stringify({ meas: cu.meas, fitPref: cu.fitPref, name: cu.profName.trim(), phone: cu.profPhone.trim() })); else store.set(MEAS_KEY, ''); }
         addCustom(item, cu.qty);
         cu.note = ''; cu.qty = 1;
         toast(t('customAdded'));
@@ -820,6 +834,7 @@
       $('#trackOut').innerHTML = `<div class="track-card">
         <div class="track-top"><div><strong>${esc(d.orderNo)}</strong><p class="muted small">${t('trackPlaced')} ${when}</p></div><strong>${money(d.total)}</strong></div>
         ${d.status === 'cancelled' ? `<p class="track-cancel">${S.cancelled}</p>` : `<ol class="track-steps">${flow.map((k, i) => `<li class="${i <= at ? 'done' : ''} ${i === at ? 'now' : ''}">${S[k]}</li>`).join('')}</ol>`}
+        ${d.items.some(l => l.custom) && d.status !== 'cancelled' ? (() => { const stages = [['cutting', lang === 'bn' ? 'কাটা' : 'Cutting'], ['sewing', lang === 'bn' ? 'সেলাই' : 'Sewing'], ['ready', lang === 'bn' ? 'রেডি' : 'Ready'], ['shipped', lang === 'bn' ? 'পাঠানো হয়েছে' : 'Shipped']]; const cur = d.status === 'shipped' || d.status === 'delivered' ? 3 : stages.findIndex(s => s[0] === d.customStage); return `<p class="small muted">${lang === 'bn' ? 'নিজের মাপের জুব্বা' : 'Custom thobe progress'}</p><ol class="track-steps">${stages.map((s, i) => `<li class="${i <= cur ? 'done' : ''} ${i === cur ? 'now' : ''}">${s[1]}</li>`).join('')}</ol>`; })() : ''}
         ${d.tracking ? `<p class="small"><a class="link" href="https://steadfast.com.bd/t/${encodeURIComponent(d.tracking)}" target="_blank" rel="noopener">Steadfast: ${esc(d.tracking)}</a>${d.courierStatus ? ` · ${esc(d.courierStatus.replace(/_/g, ' '))}` : ''}</p>${d.codStatus ? `<p class="small muted">${esc(d.codStatus)}</p>` : ''}${d.checkedAt ? `<p class="small muted">Last checked ${esc(d.checkedAt)}</p>` : ''}` : ''}
         <ul class="track-items">${d.items.map(l => `<li>${esc(l.custom ? t('customItem') : l.name)}, ${esc(l.color)}, ${esc(l.custom && l.size === 'Made to measure' ? t('madeToMeasure') : l.size)} × ${l.qty}</li>`).join('')}</ul>
       </div>`;
@@ -830,14 +845,26 @@
   const chatState = () => { try { return JSON.parse(store.get(CHAT_KEY) || 'null'); } catch (e) { return null; } };
   const saveChat = c => store.set(CHAT_KEY, c ? JSON.stringify(c) : '');
   let chat = chatState(), chatMsgs = [], chatTimer = null, chatClosed = false;
+  let chatMode = 'ai', aiMsgs = [], aiBusy = false;
   const lastId = () => (chatMsgs.length ? chatMsgs[chatMsgs.length - 1].id : 0);
   const fmtTime = s => new Date(s.replace(' ', 'T') + 'Z').toLocaleTimeString(lang === 'bn' ? 'bn-BD' : 'en-GB', { timeZone: 'Asia/Dhaka', hour: '2-digit', minute: '2-digit' });
 
   function renderChat() {
     const panel = $('#chatPanel');
     const alt = [SHOP.whatsapp && ['whatsapp', waLink(), 'WhatsApp'], SHOP.messenger && ['messenger', SHOP.messenger, 'Messenger']].filter(Boolean);
-    const head = `<div class="chat-head"><div><strong>${t('chatTitle')}</strong><small>${t('chatIntro')}</small></div><button class="icon-btn" data-chat-close aria-label="${t('close')}">×</button></div>`;
+    const head = `<div class="chat-head"><div><strong>${chatMode === 'ai' ? (lang === 'bn' ? 'আল হাদাফ সহকারী' : 'Al Hadaf Assistant') : t('chatTitle')}</strong><small>${chatMode === 'ai' ? (lang === 'bn' ? 'দাম, সাইজ, ডেলিভারি নিয়ে জিজ্ঞেস করুন — সাথে সাথে উত্তর' : 'Ask about price, size or delivery — instant reply') : t('chatIntro')}</small></div><button class="icon-btn" data-chat-close aria-label="${t('close')}">×</button></div>`
+      + `<div class="chat-tabs"><button type="button" data-chat-mode="ai" class="${chatMode === 'ai' ? 'on' : ''}">AI ${lang === 'bn' ? 'সহকারী' : 'Assistant'}</button><button type="button" data-chat-mode="shop" class="${chatMode === 'shop' ? 'on' : ''}">${lang === 'bn' ? 'দোকানে মেসেজ' : 'Message shop'}</button></div>`;
     const foot = alt.length ? `<div class="chat-alt"><span>${t('chatOr')}</span>${alt.map(([k, h, l]) => `<a class="soc-${k}" href="${esc(h)}" target="_blank" rel="noopener">${icon(k, 16)}${l}</a>`).join('')}</div>` : '';
+    if (chatMode === 'ai') {
+      const chips = lang === 'bn' ? ['দাম কত?', 'সাইজ কী কী আছে?', 'নিজের মাপে বানানো যাবে?', 'ডেলিভারি চার্জ কত?'] : ['What is the price?', 'What sizes are available?', 'Can I order custom size?', 'Delivery charge?'];
+      panel.innerHTML = head + `<div class="chat-log" id="aiLog" aria-live="polite"></div>
+        <div class="chat-chips">${chips.map(c => `<button type="button" data-ai-chip="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+        <form class="chat-compose" id="aiCompose"><textarea name="body" rows="1" placeholder="${lang === 'bn' ? 'আপনার প্রশ্ন লিখুন…' : 'Type your question…'}" aria-label="AI chat"></textarea>
+        <button class="chat-send" type="submit" aria-label="${t('chatSend')}"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 20.5 21 12 3 3.5 3 10l12 2-12 2z"/></svg></button></form>
+        <div class="chat-foot">${foot}<a class="text-btn" href="#/custom" data-chat-close>${lang === 'bn' ? 'নিজের মাপে অর্ডার' : 'Custom size order'}</a></div>`;
+      drawAi();
+      return;
+    }
     if (!chat) {
       panel.innerHTML = head + `<form class="chat-start" id="chatStart" novalidate>
         <label class="field"><span>${t('chatName')}</span><input name="name" autocomplete="name" required></label>
@@ -860,6 +887,28 @@
     log.innerHTML = chatMsgs.map(m => `<div class="msg ${m.sender === 'admin' ? 'them' : 'me'}"><p>${esc(m.body).replace(/\n/g, '<br>')}</p><time>${m.sender === 'admin' ? t('chatShop') + ' · ' : ''}${fmtTime(m.created_at)}</time></div>`).join('')
       + (onlyMine ? `<p class="chat-note">${t('chatWait')}</p>` : '') + (chatClosed ? `<p class="chat-note">${t('chatClosed')}</p>` : '');
     log.scrollTop = log.scrollHeight;
+  }
+  function drawAi() {
+    const log = $('#aiLog'); if (!log) return;
+    const hello = lang === 'bn' ? 'আসসালামু আলাইকুম! আমি আল হাদাফের সহকারী। দাম, সাইজ, কালার, ডেলিভারি বা নিজের মাপে অর্ডার নিয়ে জিজ্ঞেস করুন।' : 'Assalamu alaikum! I am the Al Hadaf assistant. Ask me about price, sizes, colours, delivery or custom-size orders.';
+    log.innerHTML = `<div class="msg them"><p>${esc(hello)}</p></div>`
+      + aiMsgs.map(m => `<div class="msg ${m.role === 'user' ? 'me' : 'them'}"><p>${esc(m.content)}</p></div>`).join('')
+      + (aiBusy ? `<div class="msg them"><p>…</p></div>` : '');
+    log.scrollTop = log.scrollHeight;
+  }
+  async function sendAi(text) {
+    const body = (text || '').trim(); if (!body || aiBusy) return;
+    aiMsgs.push({ role: 'user', content: body }); aiBusy = true; drawAi();
+    try {
+      const ctl = new AbortController(); const kill = setTimeout(() => ctl.abort(), 20000);
+      const r = await fetch('/api/ai-chat', { method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctl.signal,
+        body: JSON.stringify({ message: body, lang, history: aiMsgs.slice(-7, -1) }) }).finally(() => clearTimeout(kill));
+      const d = await r.json();
+      aiMsgs.push({ role: 'assistant', content: d.reply || (lang === 'bn' ? 'দুঃখিত, আবার চেষ্টা করুন।' : 'Sorry, please try again.') });
+    } catch (e) {
+      aiMsgs.push({ role: 'assistant', content: lang === 'bn' ? 'দুঃখিত, সংযোগে সমস্যা হচ্ছে। WhatsApp-এ মেসেজ করুন।' : 'Sorry, connection problem. Please message us on WhatsApp.' });
+    }
+    aiBusy = false; drawAi();
   }
   async function pollChat() {
     if (!chat) return;
@@ -893,6 +942,10 @@
 
   $('#chatFab').addEventListener('click', () => ($('#chatPanel').hidden ? openChat() : closeChat()));
   $('#chatPanel').addEventListener('click', e => {
+    const modeBtn = e.target.closest('[data-chat-mode]');
+    if (modeBtn) { chatMode = modeBtn.dataset.chatMode; renderChat(); if (chatMode === 'shop' && chat) drawLog(); return; }
+    const chip = e.target.closest('[data-ai-chip]');
+    if (chip) { sendAi(chip.dataset.aiChip); return; }
     if (e.target.closest('[data-chat-close]')) closeChat();
     if (e.target.closest('[data-chat-new]')) { chat = null; chatMsgs = []; saveChat(null); renderChat(); }
   });
@@ -902,7 +955,9 @@
   });
   $('#chatPanel').addEventListener('submit', async e => {
     e.preventDefault();
-    const f = e.target, btn = f.querySelector('[type=submit]'), err = $('#chatErr');
+    const f = e.target;
+    if (f.id === 'aiCompose') { const v = f.body.value; f.body.value = ''; sendAi(v); return; }
+    const btn = f.querySelector('[type=submit]'), err = $('#chatErr');
     const body = f.body.value.trim();
     if (!body) return;
     btn.disabled = true; err.hidden = true;
@@ -927,6 +982,8 @@
     if (!e.target.closest('.fdrop')) document.querySelectorAll('.fdrop[open]').forEach(d => { d.open = false; });
     const fsb = e.target.closest('[data-findsize]');
     if (fsb && !fsb.closest('#quickDialog')) { e.preventDefault(); const pid = (location.hash.match(/^#\/p\/([^/]+)/) || [])[1]; openSizeFinder(pid ? byId(decodeURIComponent(pid)) : null); return; }
+    const tut = e.target.closest('[data-tutorial]');
+    if (tut) { tut.outerHTML = '<video src="/custom-tutorial.mp4" poster="/custom-tutorial-poster.jpg" controls autoplay playsinline preload="auto"></video>'; return; }
     const ins = e.target.closest('[data-install]');
     if (ins) { e.preventDefault(); doInstall(); return; }
     const qa = e.target.closest('[data-quick]');
@@ -1248,7 +1305,7 @@
   store.set('alhadaf_visits', String(Number(store.get('alhadaf_visits') || 0) + 1));
   // ---------- router ----------
   function route() {
-    if (!loaded) { $('#view').innerHTML = `<div class="wrap page" aria-busy="true" aria-label="${t('loading')}"><div class="sk sk-title"></div><div class="grid">${'<div><div class="sk sk-img"></div><div class="sk sk-line"></div><div class="sk sk-line short"></div></div>'.repeat(8)}</div></div>`; return; }
+    if (!loaded) { if ($('#view').querySelector('.ssr-seo')) return; $('#view').innerHTML = `<div class="wrap page" aria-busy="true" aria-label="${t('loading')}"><div class="sk sk-title"></div><div class="grid">${'<div><div class="sk sk-img"></div><div class="sk sk-line"></div><div class="sk sk-line short"></div></div>'.repeat(8)}</div></div>`; return; }
     const parts = (location.hash.replace(/^#\/?/, '') || '').split('/');
     document.body.classList.remove('sbar');
     const view = $('#view');
@@ -1469,10 +1526,12 @@
 
   // ---------- chrome: nav, menu, footer ----------
   const extraLinks = () => [CUSTOM ? ['custom', t('customNav')] : null, allGallery().length ? ['gallery', t('galleryNav')] : null].filter(Boolean);
+  // Nav-e 'All' na (Home-i sob product dekhay); khali category-o hide
+  const navCats = () => CATEGORIES.filter(c => c.id !== 'all' && PRODUCTS.some(p => p.cat === c.id));
   function renderNav(active) {
-    $('#catNav').innerHTML = `<div class="wrap cat-nav-row">${CATEGORIES.map(c =>
+    $('#catNav').innerHTML = `<div class="wrap cat-nav-row">${navCats().map(c =>
       `<a href="#/c/${c.id}" ${c.id === active ? 'aria-current="page"' : ''}>${esc(L(c.name))}</a>`).join('')}${extraLinks().map(([k, l], i) =>
-      `<a href="#/${k}" class="${i === 0 ? 'nav-gap' : ''}" ${k === active ? 'aria-current="page"' : ''}>${esc(l)}</a>`).join('')}</div>`;
+      `<a href="#/${k}" class="${k === 'custom' ? 'nav-custom' : ''} ${i === 0 ? 'nav-gap' : ''}" ${k === active ? 'aria-current="page"' : ''}>${esc(l)}${k === 'custom' ? `<span class="nav-badge">${t('customBadge')}</span>` : ''}</a>`).join('')}</div>`;
   }
 
   // ---------- social links with icons ----------
@@ -1503,7 +1562,7 @@
   function renderMenu() {
     $('#menuBody').innerHTML = `
       <div class="side-head"><span>${t('menu')}</span><button class="icon-btn" data-close aria-label="${t('close')}">×</button></div>
-      <nav class="menu-list">${CATEGORIES.map(c => `<a href="#/c/${c.id}" data-close>${esc(L(c.name))}</a>`).join('')}${extraLinks().map(([k, l]) => `<a href="#/${k}" data-close>${esc(l)}</a>`).join('')}</nav>
+      <nav class="menu-list">${navCats().map(c => `<a href="#/c/${c.id}" data-close>${esc(L(c.name))}</a>`).join('')}${extraLinks().map(([k, l]) => `<a href="#/${k}" data-close class="${k === 'custom' ? 'menu-custom' : ''}">${esc(l)}${k === 'custom' ? `<span class="nav-badge">${t('customBadge')}</span>` : ''}</a>`).join('')}</nav>
       <nav class="menu-list small">${FEATURES.otp ? `<a href="#/account" data-close>${t('account')}</a>` : ''}<a href="#/wishlist" data-close>${t('wishlist')}</a><a href="#/track" data-close>${t('trackNav')}</a>${['size-guide', 'exchange', 'contact'].map(s => `<a href="#/page/${s}" data-close>${STR[lang].pages[s]}</a>`).join('')}</nav>
       <button class="menu-install" data-install hidden>${t('installApp')}</button>
       ${socialRow('menu-socials')}
@@ -1632,8 +1691,10 @@
           <label class="opt"><input type="radio" name="payment" value="cod" checked><span>${t('cod')}<small>${t('codNote')}</small></span></label>
           ${FEATURES.bkashPay ? `<label class="opt"><input type="radio" name="payment" value="bkash_online"><span>${t('payOnline')}<small>${t('payOnlineNote')}</small></span></label>` : ''}
           <label class="opt"><input type="radio" name="payment" value="bkash"><span>${t('bkash')}<small>${t('bkashNote')}</small></span></label>
+          ${cart.some(i => i.custom) ? `<label class="opt"><input type="radio" name="payment" value="advance"><span>${lang === 'bn' ? 'অগ্রিম ৫০% (bKash/Nagad)' : '50% advance (bKash/Nagad)'}<small>${lang === 'bn' ? 'বাকি টাকা ডেলিভারিতে' : 'Rest on delivery'}</small></span></label>` : ''}
         </fieldset>
         <div class="bkash-box" id="bkashBox" hidden><p id="bkashText"></p>
+          <label class="field" id="senderField" hidden><span>${lang === 'bn' ? 'যে নম্বর থেকে পাঠিয়েছেন' : 'Sender number'}</span><input name="sender" type="tel" inputmode="numeric" autocomplete="off" placeholder="01XXXXXXXXX"></label>
           <label class="field"><span>${t('trx')}</span><input name="trx" autocomplete="off"></label></div>
         <label class="field"><span>${t('note')}</span><textarea name="note" placeholder="${t('notePh')}"></textarea></label>
         <div class="coupon-box">
@@ -1653,9 +1714,11 @@
         ${tt.bundle ? `<p class="row disc"><span>${t('bundleOff', SHOP.bundlePct)}</span><span>−${money(tt.bundle)}</span></p>` : ''}
         ${tt.off ? `<p class="row disc"><span>${coupon.kind === 'free_ship' ? t('freeShip') : t('discount')} (${esc(coupon.code)})</span><span>−${money(tt.off)}</span></p>` : ''}
         <p class="row total"><span>${t('total')}</span><span>${money(tt.total)}</span></p>`;
-      const bk = form.elements.payment.value === 'bkash';
+      const payv = form.elements.payment.value, bk = payv === 'bkash' || payv === 'advance';
       $('#bkashBox').hidden = !bk;
-      $('#bkashText').innerHTML = t('sendTo', money(tt.total), SHOP.bkash);
+      $('#senderField').hidden = payv !== 'advance';
+      const amt = payv === 'advance' ? Math.round(tt.total / 2) : tt.total;
+      $('#bkashText').innerHTML = SHOP.bkash ? t('sendTo', money(amt), SHOP.bkash) : (lang === 'bn' ? 'bKash/Nagad নম্বর জানতে WhatsApp-এ মেসেজ করুন, তারপর Transaction ID দিন।' : 'Message us on WhatsApp for the bKash/Nagad number, then enter the Transaction ID.');
     };
     form.addEventListener('change', update);
     form.addEventListener('submit', e => { e.preventDefault(); submitOrder(form); });
@@ -1702,7 +1765,7 @@
     if (name.length < 2) errs.push(t('errName'));
     if (!/^(?:\+?88)?01[3-9]\d{8}$/.test(phone)) errs.push(t('errPhone'));
     if (address.length < 8) errs.push(t('errAddress'));
-    if (pay === 'bkash' && trx.length < 6) errs.push(t('errTrx'));
+    if ((pay === 'bkash' || pay === 'advance') && trx.length < 6) errs.push(t('errTrx'));
     const showErr = m => { $('#coErr').innerHTML = m; $('#coErr').hidden = false; };
     if (errs.length) return showErr(errs.join('<br>'));
 
@@ -1713,7 +1776,7 @@
     try {
       res = await fetch('/api/orders', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name, phone, address, area, payment: pay, trx, note, lang, coupon: coupon ? coupon.code : '', items: cart.map(i => i.custom ? { custom: i.custom, qty: i.qty } : { sizeId: i.sizeId, qty: i.qty }) })
+        body: JSON.stringify({ name, phone, address, area, payment: pay === 'advance' ? 'bkash' : pay, trx, note: (pay === 'advance' ? `[50% advance sent${f('sender') ? ' from ' + f('sender') : ''}] ` : '') + note, lang, coupon: coupon ? coupon.code : '', items: cart.map(i => i.custom ? { custom: i.custom, qty: i.qty } : { sizeId: i.sizeId, qty: i.qty }) })
       });
       data = await res.json();
     } catch (e) { data = null; }
@@ -1826,6 +1889,6 @@
   applyChrome();
   route();
   loadStore().then(async () => { applyChrome(); if (FEATURES.otp) await loadAccount(); route(); }).catch(() => {
-    $('#view').innerHTML = `<div class="wrap page"><p class="muted">${t('errServer')}</p></div>`;
+    if (!$('#view').querySelector('.ssr-seo')) $('#view').innerHTML = `<div class="wrap page"><p class="muted">${t('errServer')}</p></div>`;
   });
 })();

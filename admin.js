@@ -91,7 +91,7 @@
   const canRead = r => ME.perms.read.includes(r), canWrite = r => ME.perms.write.includes(r);
   const TAB_PERM = { courier: 'courier-report', sales: 'sales', dashboard: 'stats', orders: 'orders', abandoned: 'abandoned', chats: 'chats', customers: 'customers', accounts: 'acc', investments: 'investments', reports: 'report',
     products: 'products', custom: 'custom', gallery: 'gallery', categories: 'categories', banners: 'banners', coupons: 'coupons', reviews: 'reviews',
-    settings: 'settings', team: 'users', activity: 'audit', checkup: 'checkup' };
+    settings: 'settings', visitors: 'visitors', team: 'users', activity: 'audit', checkup: 'checkup' };
   function applyPerms() {
     document.querySelectorAll('#tabs a[data-tab]').forEach(a => { a.hidden = !canRead(TAB_PERM[a.dataset.tab] || a.dataset.tab); });
     document.querySelectorAll('#tabs .side-sep').forEach(sep => {
@@ -162,7 +162,7 @@
     $('#main').onclick = null;
     main.innerHTML = '<p class="muted">Loading…</p>';
     const views = {
-      dashboard: viewDashboard, orders: viewOrders, chats: () => viewChats(arg), customers: viewCustomers,
+      dashboard: viewDashboard, visitors: viewVisitors, orders: viewOrders, chats: () => viewChats(arg), customers: viewCustomers,
       products: viewProducts, product: () => viewProductEdit(arg), custom: viewCustom, gallery: viewGallery,
       categories: viewCategories, settings: viewSettings, coupons: viewCoupons, reviews: viewReviews,
       abandoned: viewAbandoned, banners: viewBanners, reports: viewReports,
@@ -757,6 +757,9 @@
     $('#main').querySelectorAll('[data-due]').forEach(b => b.addEventListener('click', () => openCollect(orders.find(o => String(o.id) === b.dataset.due), reload)));
     $('#main').querySelectorAll('[data-oedit]').forEach(b => b.addEventListener('click', () => openOrderEdit(orders.find(o => String(o.id) === b.dataset.oedit), reload)));
     $('#csvBtn').addEventListener('click', () => downloadCsv(orders));
+    $('#main').querySelectorAll('.custom-stage').forEach(sel => sel.addEventListener('change', async () => {
+      try { await api('orders/' + sel.dataset.id, { method: 'PUT', body: { custom_stage: sel.value } }); toast('Custom stage updated'); } catch (e) { fail(e); }
+    }));
     $('#main').querySelectorAll('.status-select').forEach(sel => sel.addEventListener('change', async () => {
       const prev = sel.dataset.prev;
       let extra = {};
@@ -870,6 +873,7 @@
           </div>
         </div>
         <div class="o-actions">
+          ${hasCustom ? `<label>Custom stage <select class="custom-stage" data-id="${o.id}">${[['','—'],['cutting','Cutting'],['sewing','Sewing'],['ready','Ready'],['shipped','Shipped']].map(([k,l]) => `<option value="${k}" ${k === (o.custom_stage || '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
           <label>Status <select class="status-select" data-id="${o.id}" data-prev="${o.status}">${STATUSES.map(([k, l]) => `<option value="${k}" ${k === o.status ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <a class="btn ghost sm" href="https://wa.me/88${esc(phone)}" target="_blank" rel="noopener">WhatsApp</a>
           <a class="btn ghost sm" href="tel:${esc(phone)}">Call</a>
@@ -1508,14 +1512,29 @@
 
   // ছবি ব্রাউজারেই ছোট করা হয় (১৬০০px, WebP), যাতে আপলোড দ্রুত হয়
   async function compress(file, max = 1600, q = 0.85) {
-    const bmp = await createImageBitmap(file);
-    const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    let src = null, w = 0, h = 0;
+    try { src = await createImageBitmap(file); w = src.width; h = src.height; }
+    catch (e) { /* কিছু ফোনের ছবিতে createImageBitmap কাজ করে না — Image দিয়ে চেষ্টা */ }
+    if (!src) {
+      const url = URL.createObjectURL(file);
+      try {
+        src = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = url; });
+        w = src.naturalWidth; h = src.naturalHeight;
+      } catch (e) {
+        // ব্রাউজার ছবিটা পড়তেই পারল না (যেমন HEIC): JPG/PNG/WebP হলে আসল ফাইলটাই পাঠানো
+        if (['image/jpeg', 'image/png', 'image/webp'].includes(file.type) && file.size <= 5 * 1024 * 1024) return file;
+        throw new Error('This photo could not be read. Please choose a JPG or PNG photo.');
+      } finally { URL.revokeObjectURL(url); }
+    }
+    const scale = Math.min(1, max / Math.max(w, h));
     const c = document.createElement('canvas');
-    c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
-    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale));
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    if (src.close) src.close();
     const toBlob = (type, q) => new Promise(r => c.toBlob(r, type, q));
     let blob = await toBlob('image/webp', q);
     if (!blob || blob.type !== 'image/webp') blob = await toBlob('image/jpeg', q);
+    if (!blob) throw new Error('This photo could not be prepared. Please try another photo.');
     return blob;
   }
 
@@ -2213,7 +2232,7 @@
         <label class="field"><span>Note <small>optional</small></span><input name="note" value="${esc(e.note || '')}" placeholder="What was it for?"></label></div>
       <div class="attach"><div id="attPrev">${attachment ? `<a href="/img/${esc(attachment)}" target="_blank" rel="noopener"><img src="/img/${esc(attachment)}" alt="Receipt"></a>` : ''}</div>
         <label class="upload"><input type="file" accept="image/*" id="attUp" hidden><span class="btn ghost sm">${attachment ? 'Change receipt photo' : 'Add receipt photo'}</span></label>
-        ${attachment ? '<button type="button" class="text-btn" id="attRm">Remove</button>' : ''}</div>
+        ${attachment ? '<button type="button" class="text-btn" id="attRm">Remove</button>' : ''}<span class="muted small" id="attMsg" role="status"></span></div>
       <p class="err" id="enErr" hidden></p>
       <div class="row-btns">${e.id && !linkedInv && (linked ? ME.user.role === 'super' : ['super', 'admin'].includes(ME.user.role)) ? '<button type="button" class="btn danger sm" id="enDel">Delete</button>' : ''}<span class="spacer"></span>
         <button type="button" class="btn ghost" data-x>Cancel</button>${e.id ? '' : '<button type="submit" class="btn ghost" data-again>Save and add another</button>'}<button type="submit" class="btn primary">${e.id ? 'Save changes' : 'Save'}</button></div>
@@ -2230,15 +2249,30 @@
     if ($('#enCat')) { $('#enCat').addEventListener('change', kindSync); kindSync(); }
     dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = () => dlg.close());
     dlg.querySelectorAll('[data-tsw]').forEach(b => b.onclick = () => openEntry({ ...e, ...Object.fromEntries(new FormData(f)), amount: f.amount.value, type: b.dataset.tsw, category_id: null }));
+    let attUploading = false;
     $('#attUp').addEventListener('change', async ev => {
-      const file = ev.target.files[0]; if (!file) return;
-      try { toast('Uploading…'); attachment = await uploadFile(file, 1600); $('#attPrev').innerHTML = `<img src="/img/${esc(attachment)}" alt="Receipt">`; toast('Receipt added'); } catch (err) { fail(err); }
+      const file = ev.target.files[0]; ev.target.value = ''; if (!file) return;
+      const msg = $('#attMsg'), prev = $('#attPrev');
+      // সাথে সাথে নিজের ফোনের ছবিটাই preview, upload শেষ হলে server-এর ছবি
+      const localUrl = URL.createObjectURL(file);
+      prev.innerHTML = `<img src="${localUrl}" alt="Receipt">`;
+      msg.textContent = 'Uploading receipt… please wait';
+      attUploading = true;
+      try {
+        attachment = await uploadFile(file, 1600);
+        prev.innerHTML = `<a href="/img/${esc(attachment)}" target="_blank" rel="noopener"><img src="/img/${esc(attachment)}" alt="Receipt"></a>`;
+        msg.textContent = '✓ Receipt photo added';
+      } catch (err) {
+        msg.textContent = '✗ ' + (err.message || 'Upload failed. Please try again.');
+        if (!attachment) prev.innerHTML = '';
+      } finally { attUploading = false; URL.revokeObjectURL(localUrl); }
     });
-    const rm = $('#attRm'); if (rm) rm.onclick = () => { attachment = ''; $('#attPrev').innerHTML = ''; };
+    const rm = $('#attRm'); if (rm) rm.onclick = () => { attachment = ''; $('#attPrev').innerHTML = ''; $('#attMsg').textContent = ''; };
     let again = false;
     const ag = f.querySelector('[data-again]'); if (ag) ag.onclick = () => { again = true; };
     f.addEventListener('submit', async ev => {
       ev.preventDefault();
+      if (attUploading) { $('#attMsg').textContent = 'Receipt photo is still uploading… please wait a moment, then Save.'; return; }
       const body = { ...Object.fromEntries(new FormData(f)), type, attachment };
       try {
         await api('acc/entries' + (e.id ? '/' + e.id : ''), { method: e.id ? 'PUT' : 'POST', body });
@@ -2835,8 +2869,11 @@
       <div class="row-btns"><span class="spacer"></span><button type="button" class="btn ghost" data-x>Cancel</button><button class="btn primary">Save changes</button></div></form>`;
     dlg.showModal(); dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = () => dlg.close());
     $('#oeF').oninput = e => { const i = e.target.dataset.i; if (i != null) items[i][e.target.dataset.k] = e.target.dataset.k === 'name' ? e.target.value : Number(e.target.value); };
-    const np = $('#notPaid'); if (np) np.onclick = () => { $('#oeF').paid_amount.value = 0; };
+    let paidTouched = false;
+    const np = $('#notPaid'); if (np) np.onclick = () => { $('#oeF').paid_amount.value = 0; paidTouched = true; };
+    const paidInp = $('#oeF').paid_amount; if (paidInp) paidInp.addEventListener('input', () => { paidTouched = true; });
     $('#oeF').onsubmit = async e => { e.preventDefault(); const body = { ...Object.fromEntries(new FormData(e.target)), items };
+      if (!paidTouched) delete body.paid_amount;
       try { const r = await api(`orders/${o.id}/edit`, { method: 'PUT', body }); toast('Order updated · total ' + money(r.total) + (r.due ? ` · due ${money(r.due)}` : '') + (r.refund ? ` · customer paid ${money(r.refund)} more, give it back` : '')); dlg.close(); done && done(); } catch (err) { fail(err); } };
   }
 
@@ -2956,6 +2993,36 @@
       </div></div></div>`;
     $('#scForm').onsubmit = async e => { e.preventDefault(); try { await api('acc/stock', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); toast('Stock count saved'); accStock().catch(fail); } catch (err) { fail(err); } };
     $('#main .vroot').addEventListener('click', async e => { const b = e.target.closest('[data-scdel]'); if (b && confirm('Delete this stock count?')) { try { await api('acc/stock/' + b.dataset.scdel, { method: 'DELETE' }); toast('Deleted'); accStock().catch(fail); } catch (err) { fail(err); } } });
+  }
+
+
+  // ================= VISITORS =================
+  async function viewVisitors() {
+    const d = await api('visitors');
+    const NAMES = { BD: 'Bangladesh', US: 'USA', IN: 'India', GB: 'UK', SA: 'Saudi Arabia', AE: 'UAE', MY: 'Malaysia', SG: 'Singapore', QA: 'Qatar', KW: 'Kuwait', OM: 'Oman', IT: 'Italy', CA: 'Canada', AU: 'Australia' };
+    const pageName = p => p === '/' || p === '' ? 'Home page' : p.startsWith('/p/') ? 'Product ' + p.slice(3) : p.startsWith('/c/') ? 'Category: ' + p.slice(3) : p;
+    const tbl = (rows, label, fn) => rows.length ? `<table class="tbl"><thead><tr><th>${label}</th><th class="r">Visitors</th><th class="r">Views</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc(fn(r))}</td><td class="r"><b>${num(r.visitors)}</b></td><td class="r">${num(r.views)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted small">Ekhono data nai — keu website khulle ekhane asbe.</p>';
+    const max = Math.max(1, ...d.daily.map(x => x.views));
+    $('#main').innerHTML = `
+      <div class="page-head"><div><h1>Visitors</h1><p class="muted">Ke website-e dhukche, kotha theke, ki dekhche. Bot gona hoy na. Hisab shuru 11 Dec 2026 theke — ager diner data ekhane nai.</p></div><button class="btn ghost sm" id="visRefresh">Refresh</button></div>
+      <div class="kpis">
+        <div class="kpi"><span>Today (${esc(d.today)})</span><strong>${num(d.todaySum.visitors)} visitors</strong><small>${num(d.todaySum.views)} page views</small></div>
+        <div class="kpi"><span>Yesterday</span><strong>${num(d.yesterday.visitors)} visitors</strong><small>${num(d.yesterday.views)} page views</small></div>
+        <div class="kpi"><span>Last 7 days</span><strong>${num(d.week.visitors)} visitors</strong><small>${num(d.week.views)} page views</small></div>
+        <div class="kpi"><span>Last 30 days</span><strong>${num(d.month.visitors)} visitors</strong><small>${num(d.month.views)} page views</small></div>
+      </div>
+      <section class="card"><h2>Protidin (last 14 days)</h2>${d.daily.length ? `<ul class="hbars">${d.daily.map(x => `<li><span>${esc(x.day)}</span><i style="--w:${Math.round(x.views / max * 100)}%"></i><b>${num(x.visitors)} visitors</b><small>${num(x.views)} views</small></li>`).join('')}</ul>` : '<p class="muted small">Ekhono keu ashe nai.</p>'}</section>
+      <div class="dash-grid"><div class="dash-col">
+        <section class="card"><h2>Kon page beshi dekhche (7 days)</h2>${tbl(d.pages, 'Page', r => pageName(r.path))}</section>
+        <section class="card"><h2>Kotha theke asche (7 days)</h2>${tbl(d.refs, 'Source', r => r.ref)}<p class="muted small">Facebook theke ele facebook.com / l.facebook.com dekhabe. WhatsApp ba direct link khulle source jana jay na.</p></section>
+      </div><div class="dash-col">
+        <section class="card"><h2>Desh (7 days)</h2>${tbl(d.countries, 'Country', r => NAMES[r.country] || r.country)}</section>
+        ${d.cities.length ? `<section class="card"><h2>Shohor (7 days)</h2>${tbl(d.cities, 'City', r => r.city)}</section>` : ''}
+        <section class="card"><h2>Mobile na computer (7 days)</h2>${tbl(d.devices, 'Device', r => r.device || '?')}</section>
+      </div></div>
+      <section class="card"><h2>Shesh visit gulo</h2>${d.recent.length ? `<table class="tbl"><thead><tr><th>Kokhon</th><th>Page</th><th>Kotha theke</th><th>Desh / shohor</th><th>Device</th></tr></thead><tbody>${d.recent.map(r => `<tr><td>${esc(fmtWhen(r.created_at))}</td><td>${esc(pageName(r.path))}</td><td>${esc(r.ref || 'Direct')}</td><td>${esc(NAMES[r.country] || r.country || '?')}${r.city ? ' · ' + esc(r.city) : ''}</td><td>${esc(r.device)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted small">Ekhono visit nai.</p>'}
+      <p class="muted small">Aro detail (browser, speed) Cloudflare dashboard-eo ache: dash.cloudflare.com → alhadafbd.com → Analytics &amp; Logs → Web Analytics.</p></section>`;
+    $('#visRefresh').onclick = () => viewVisitors().catch(fail);
   }
 
   // ---------- start ----------

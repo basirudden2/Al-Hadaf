@@ -657,9 +657,9 @@ async function adminApi(req, env, path, m, url, ctx, user) {
   }
   if (res === 'products') {
     if (m === 'GET') return json(await adminProducts(env));
-    if (m === 'POST') return saveProduct(req, env, 0, ctx);
-    if (m === 'PUT' && id) return saveProduct(req, env, id, ctx);
-    if (m === 'DELETE' && id) return deleteProduct(env, id);
+    if (m === 'POST') return saveProduct(req, env, 0, ctx, user);
+    if (m === 'PUT' && id) return saveProduct(req, env, id, ctx, user);
+    if (m === 'DELETE' && id) return deleteProduct(env, id, user);
   }
   if (res === 'sales') {
     const sub = path.split('/')[1];
@@ -1031,7 +1031,52 @@ async function adminProducts(env) {
   return prods.results.map(p => ({ ...p, images: imgs(p.images), sizes: sizes.results.filter(s => s.product_id === p.id) }));
 }
 
-async function saveProduct(req, env, id, ctx) {
+// ================= ইনভেস্টরের লট: কোড TZ-01-AH-2001 মানে TZ-01 লটের মাল =================
+// TZ-01 = লুকানো প্রোডাক্ট, যার লটে "বানানো বাকি" সংখ্যা থাকে। তার কোড দিয়ে শুরু হওয়া প্রোডাক্টে স্টক দিলে
+// সেই কয়টা TZ-01 থেকে কমে নতুন সাইজের লটে যায়; লটের মোট সংখ্যা আর খরচ একই থাকে।
+async function lotMaster(env, code) {
+  return env.DB.prepare(`SELECT l.*, f.name AS pool_name FROM purchase_lots l JOIN funding_pools f ON f.id = l.pool_id JOIN products p ON p.id = l.product_id
+    WHERE f.status != 'closed' AND p.active = 0 AND l.product_code != ? AND substr(?, 1, length(l.product_code) + 1) = l.product_code || '-' ORDER BY length(l.product_code), l.id LIMIT 1`).bind(code, code).first();
+}
+async function lotPlan(env, pid, code, sizes) {
+  const D = env.DB, master = await lotMaster(env, code);
+  if (!master) return null;
+  const rows = pid ? (await D.prepare('SELECT id, label, stock FROM product_sizes WHERE product_id = ?').bind(pid).all()).results : [];
+  const lots = pid ? (await D.prepare(`SELECT l.*, (SELECT COALESCE(SUM(a.qty), 0) FROM lot_allocations a JOIN orders o ON o.id = a.order_id WHERE a.lot_id = l.id AND o.status != 'cancelled') AS sold
+    FROM purchase_lots l WHERE l.pool_id = ? AND l.product_id = ?`).bind(master.pool_id, pid).all()).results : [];
+  const moves = [], drop = [];
+  let total = 0;
+  for (const s of sizes) {
+    const row = rows.find(r => r.id === s.id), lot = row && lots.find(l => l.size_id === row.id);
+    const now = !row ? s.stock : s.was == null ? s.stock : Math.max(0, row.stock + s.stock - s.was);
+    let d = lot ? now - row.stock : now;
+    if (lot && lot.qty + d < lot.sold) d = lot.sold - lot.qty; // বিক্রি হওয়া মাল লট থেকে বাদ যায় না
+    total += d; moves.push({ sort: s.sort, label: s.label, lot: lot || null, d });
+  }
+  for (const l of lots) if (!sizes.some(s => s.id === l.size_id)) {
+    if (l.sold) return { error: `Size ${l.size_label} has sales from lot ${master.product_code}. Set its stock to 0 instead of removing it.` };
+    total -= l.qty; drop.push(l.id);
+  }
+  if (total > master.qty) return { error: `Lot ${master.product_code} has only ${master.qty} pieces left, but you are adding ${total}. Lower the stock, or use a code without ${master.product_code}-.` };
+  return { master, moves, drop, total };
+}
+async function applyLotPlan(env, plan, pid, code, user) {
+  const D = env.DB, m = plan.master, rows = (await D.prepare('SELECT id, label, sort FROM product_sizes WHERE product_id = ?').bind(pid).all()).results, ops = [];
+  for (const v of plan.moves) {
+    const z = rows.find(r => r.sort === v.sort); if (!z) continue;
+    if (v.lot) ops.push(D.prepare('UPDATE purchase_lots SET qty = qty + ?, product_code = ?, size_label = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(v.d, code, z.label, v.lot.id));
+    else if (v.d > 0) ops.push(D.prepare(`INSERT INTO purchase_lots (pool_id, product_id, product_code, size_id, size_label, qty, unit_cost, purchase_date, supplier, note, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(m.pool_id, pid, code, z.id, z.label, v.d, m.unit_cost, m.purchase_date, m.supplier || '', 'From lot ' + m.product_code, user.name));
+  }
+  for (const id of plan.drop) ops.push(D.prepare('DELETE FROM purchase_lots WHERE id = ?').bind(id));
+  if (plan.total) ops.push(D.prepare('UPDATE purchase_lots SET qty = qty - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(plan.total, m.id),
+    D.prepare('UPDATE product_sizes SET stock = MAX(0, stock - ?) WHERE id = ?').bind(plan.total, m.size_id));
+  if (ops.length) await D.batch(ops);
+  if (plan.total) await audit(env, user, 'EDIT', 'investments', m.product_code, `${code}: ${plan.total > 0 ? plan.total + ' pcs moved from' : -plan.total + ' pcs returned to'} lot ${m.product_code}, ${m.qty - plan.total} left to make`);
+  return { code: m.product_code, moved: plan.total, left: m.qty - plan.total };
+}
+
+async function saveProduct(req, env, id, ctx, user) {
   const D = env.DB;
   const b = await readJson(req);
   if (!b) return bad('Invalid request.');
@@ -1054,6 +1099,8 @@ async function saveProduct(req, env, id, ctx) {
   };
   const sizes = (Array.isArray(b.sizes) ? b.sizes : []).map((s, i) => ({ id: int(s.id), label: str(s.label, 30), stock: Math.max(0, int(s.stock)), was: s.was == null || s.was === '' ? null : int(s.was), sort: i })).filter(s => s.label);
   if (!sizes.length) return bad('Add at least one size.');
+  const plan = await lotPlan(env, id, code, sizes);
+  if (plan && plan.error) return bad(plan.error);
 
   const keys = Object.keys(fields);
   let pid = id, oldImages = [];
@@ -1085,17 +1132,27 @@ async function saveProduct(req, env, id, ctx) {
       : D.prepare('INSERT INTO product_sizes (product_id, label, stock, sort) VALUES (?,?,?,?)').bind(pid, s.label, s.stock, s.sort))
   ];
   await D.batch(ops);
+  const lot = plan ? await applyLotPlan(env, plan, pid, code, user) : null;
   await Promise.all(oldImages.filter(k => !images.includes(k)).map(k => env.IMAGES.delete(k)));
   // স্টক শেষ ছিল এমন সাইজ আবার এলে যারা "জানাবেন" চেয়েছিল তাদের SMS
   const back = sizes.filter(s => keep.includes(s.id) && wasOut.has(s.id) && s.stock > 0 && fields.active);
   let notified = 0;
   for (const sz of back) notified += await notifyBackInStock(env, ctx, new URL(req.url).origin, code, nameEn, sz);
-  return json({ ok: true, id: pid, notified });
+  return json({ ok: true, id: pid, notified, lot });
 }
 
-async function deleteProduct(env, id) {
-  const p = await env.DB.prepare('SELECT images FROM products WHERE id = ?').bind(id).first();
+async function deleteProduct(env, id, user) {
+  const p = await env.DB.prepare('SELECT code, images FROM products WHERE id = ?').bind(id).first();
   if (!p) return bad('Product not found.', 404);
+  // ইনভেস্টরের লটের মাল: বিক্রি না হলে সংখ্যাটা মূল লটে ফেরত যায়; বিক্রি হলে বা মূল লট হলে মোছা যায় না
+  const inLot = (await env.DB.prepare('SELECT COUNT(*) AS n FROM purchase_lots WHERE product_id = ?').bind(id).first()).n;
+  if (inLot) {
+    const master = await lotMaster(env, p.code), sold = (await env.DB.prepare('SELECT COUNT(*) AS n FROM lot_allocations a JOIN purchase_lots l ON l.id = a.lot_id WHERE l.product_id = ?').bind(id).first()).n;
+    if (!master || sold) return bad('This product belongs to an investor lot, so it cannot be deleted. Untick “Show on website” to hide it.');
+    const plan = await lotPlan(env, id, p.code, []);
+    if (plan.error) return bad(plan.error);
+    await applyLotPlan(env, plan, id, p.code, user);
+  }
   await env.DB.batch([
     env.DB.prepare('DELETE FROM product_sizes WHERE product_id = ?').bind(id),
     env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id)

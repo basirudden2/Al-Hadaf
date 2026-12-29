@@ -1493,6 +1493,34 @@
     }));
 
     drawImages(); drawSizes();
+    // কোড TZ-01- দিয়ে শুরু হলে কোন লটে যাচ্ছে সেটা সাথে সাথে দেখায়
+    // "কার মাল": লট বাছলে কোড, দাম আর খরচ নিজে বসে, হাতে কোড লিখতে হয় না
+    const masters = products.filter(x => !x.active && x.id !== p.id && /^[A-Z]+-\d+$/.test(x.code) && !/^AH-/.test(x.code));
+    if (masters.length && !masters.some(m => m.id === p.id)) {
+      const w = document.createElement('label'); w.className = 'field';
+      w.innerHTML = `<span>Whose stock is this? <small>the investor’s share is counted by itself</small></span><select id="lotPick"><option value="">Our own stock</option>${masters.map(m => `<option value="${esc(m.code)}">${esc(m.code)}: ${esc(m.name_en)}, ${m.sizes.reduce((t, s) => t + s.stock, 0)} left</option>`).join('')}</select>`;
+      form.code.closest('.g3').before(w);
+      const pick = w.querySelector('select'), cur = masters.find(m => p.code.startsWith(m.code + '-'));
+      if (cur) pick.value = cur.code;
+      if (!isNew) pick.disabled = true; // আগে থেকে থাকা মালের মালিক ভুলে বদলে না যায়
+      pick.onchange = () => {
+        const base = form.code.value.trim().toUpperCase().replace(new RegExp('^(' + masters.map(m => m.code).join('|') + ')-'), ''), m = masters.find(x => x.code === pick.value);
+        form.code.value = m ? m.code + '-' + base : base;
+        if (m) { form.price.value = m.price; if (m.cost != null) form.cost.value = m.cost; }
+        showLot();
+      };
+      form.code.addEventListener('input', () => { const m = masters.find(x => form.code.value.trim().toUpperCase().startsWith(x.code + '-')); pick.value = m ? m.code : ''; });
+    }
+    const lotHint = document.createElement('p'); lotHint.className = 'pos-ex small'; lotHint.hidden = true; form.code.closest('.g3').after(lotHint);
+    const showLot = () => {
+      const c = form.code.value.trim().toUpperCase(), m = products.filter(x => !x.active && x.id !== p.id && c.startsWith(x.code + '-')).sort((a, b) => a.code.length - b.code.length)[0];
+      lotHint.hidden = !m; if (!m) return;
+      const left = m.sizes.reduce((t, s) => t + s.stock, 0), add = sizes.reduce((t, s) => t + (Number(s.stock) || 0) - (s.id ? s.was || 0 : 0), 0);
+      lotHint.innerHTML = `Goes into investor lot <b>${esc(m.code)}</b>. ${left} pcs left to make${add > 0 ? `, you are adding <b>${add}</b>` : ''}${add > left ? ' <b class="down">(too many)</b>' : ''}. Lowest price: <b>${money(m.price)}</b>.`;
+      if (isNew && !form.cost.value && m.cost != null) form.cost.value = m.cost;
+      if (isNew && !form.price.value) form.price.value = m.price;
+    };
+    form.addEventListener('input', showLot); form.addEventListener('click', () => setTimeout(showLot)); showLot();
 
     form.addEventListener('submit', async e => {
       e.preventDefault();
@@ -1504,7 +1532,7 @@
       const btn = $('#saveBtn'); btn.disabled = true;
       try {
         const r = await api(isNew ? 'products' : 'products/' + p.id, { method: isNew ? 'POST' : 'PUT', body });
-        toast(r.notified ? `Changes saved. ${r.notified} customer${r.notified > 1 ? 's' : ''} will get a back-in-stock SMS.` : isNew ? 'Product added' : 'Changes saved');
+        toast(r.notified ? `Changes saved. ${r.notified} customer${r.notified > 1 ? 's' : ''} will get a back-in-stock SMS.` : r.lot && r.lot.moved ? `Saved. ${Math.abs(r.lot.moved)} pcs ${r.lot.moved > 0 ? 'moved into the investor lot from' : 'returned to'} ${r.lot.code}, ${r.lot.left} left to make.` : isNew ? 'Product added' : 'Changes saved');
         location.hash = 'products';
       } catch (err) { fail(err); btn.disabled = false; }
     });
@@ -1516,7 +1544,7 @@
   }
 
   function nextCode() {
-    const nums = products.map(p => parseInt(String(p.code).replace(/\D/g, ''), 10)).filter(Boolean);
+    const nums = products.map(p => parseInt((String(p.code).match(/AH-(\d+)$/) || [])[1], 10)).filter(Boolean);
     return 'AH-' + (nums.length ? Math.max(...nums) + 1 : 1001);
   }
 
@@ -3046,7 +3074,8 @@
     [...w].forEach((n, i) => { if (i % 2 === 0) bars += `<rect x="${x}" width="${n}" height="${h}"/>`; x += +n; });
     return `<svg viewBox="0 0 ${x + 10} ${h}" preserveAspectRatio="none" class="bc" shape-rendering="crispEdges">${bars}</svg>`;
   }
-  const skuOf = (code, sizeId) => `${code}.${sizeId}`;
+  // লম্বা কোডের (TZ-01-AH-2001) বারকোড ছোট লেবেলে ঘন হয়ে স্ক্যান হয় না, তাই তখন শুধু সাইজের নম্বর; লেবেলে পুরো কোড লেখা থাকে
+  const skuOf = (code, sizeId) => code.length > 8 ? `S.${sizeId}` : `${code}.${sizeId}`;
   const newRef = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2, 12));
 
   // ৮০ মিমি রসিদ
@@ -3356,7 +3385,7 @@
     f.onsubmit = e => {
       e.preventDefault(); const out = [];
       ins.forEach(i => { const k = Math.min(500, Number(i.value) || 0); if (!k) return; const p = SM.products.find(x => x.sizes.some(z => z.id === +i.dataset.z)), z = p.sizes.find(x => x.id === +i.dataset.z), sku = skuOf(p.code, z.id);
-        const h = `<div class="l"><b>AL HADAF</b><span>${esc([p.color || p.name, z.label].join(' · '))}</span>${barcodeSvg(sku)}<small>${esc(sku)}</small><strong>৳ ${num(p.price)}</strong></div>`; for (let j = 0; j < k; j++) out.push(h); });
+        const h = `<div class="l"><b>AL HADAF</b><span>${esc([p.color || p.name, z.label].join(' · '))}</span>${barcodeSvg(sku)}<small>${esc(p.code)}</small><strong>৳ ${num(p.price)}</strong></div>`; for (let j = 0; j < k; j++) out.push(h); });
       if (!out.length) return toast('Write how many labels you need.', true);
       const w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print.', true); const a4 = f.paper.value === 'a4';
       w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Barcode labels</title><style>@page{${a4 ? 'size:A4;margin:8mm' : 'size:50mm 30mm;margin:0'}}*{box-sizing:border-box}body{margin:0;font-family:system-ui,'Hind Siliguri',sans-serif;color:#000}

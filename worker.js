@@ -1997,8 +1997,8 @@ async function seoPage(req, env, url) {
       env.ASSETS.fetch(new Request(url.origin + '/', req)),
       env.DB.prepare('SELECT code, name_en, color_en, price, compare_price, images FROM products WHERE active = 1 ORDER BY sort, id').all()
     ]);
-    const title = 'Premium Jubba & Thobe in Bangladesh | Al Hadaf — আল হাদাফ';
-    const desc = 'Buy premium Arabian jubba (thobe) in Bangladesh from BDT 1,800. আল হাদাফ জুব্বা — cash on delivery nationwide, custom size available.';
+    const title = 'Arabian Thobe & Jubba Price in Bangladesh | Al Hadaf — আল হাদাফ';
+    const desc = 'Arabian thobe and premium jubba price in Bangladesh from BDT 1,800 at Al Hadaf. আল হাদাফ জুব্বা — cash on delivery nationwide, custom size BDT 2,100.';
     const items = prods.results.map((p, i) => ({ '@type': 'ListItem', position: i + 1,
       item: { '@type': 'Product', name: `${p.color_en ? p.color_en + ' ' : ''}Arabian Jubba`, sku: p.code, url: `${origin}/p/${p.code}`,
         image: imgs(p.images)[0] ? origin + '/img/' + imgs(p.images)[0] : origin + '/logo-light.png',
@@ -2009,10 +2009,10 @@ async function seoPage(req, env, url) {
         email: 'info@alhadafbd.com', telephone: '+8801355464731', priceRange: 'BDT 1,800–2,100', currenciesAccepted: 'BDT', paymentAccepted: 'Cash on delivery',
         address: { '@type': 'PostalAddress', streetAddress: 'Majhir khola, DUET, Joydebpur', addressLocality: 'Gazipur', addressCountry: 'BD' },
         areaServed: { '@type': 'Country', name: 'Bangladesh' },
-        sameAs: ['https://www.facebook.com/share/1BBwrBVPwu/'] },
+        sameAs: ['https://www.facebook.com/AlHadafBD2'] },
       { '@type': 'WebSite', '@id': origin + '/#website', name: 'Al Hadaf', alternateName: 'আল হাদাফ', url: origin + '/', publisher: { '@id': origin + '/#store' }, inLanguage: ['en', 'bn'] },
       { '@type': 'ItemList', name: 'Arabian Jubba & Thobe Collection', itemListElement: items } ] };
-    const ssr = `<section class="wrap page ssr-seo"><h1>Premium Arabian Jubba &amp; Thobe in Bangladesh — Al Hadaf</h1><p>আল হাদাফ প্রিমিয়াম জুব্বা। Ready-made Arabian jubba from BDT 1,800 (regular BDT 2,100), cash on delivery all over Bangladesh. <a href="/custom">Custom-size jubba</a> made to your measurements from BDT 2,100.</p><div class="grid">${prods.results.map(ssrCard).join('')}</div><p><a href="/c/thobe">Shop all jubba</a> · <a href="/custom">Custom size</a> · <a href="/size-guide">Size guide</a> · <a href="/about">About Al Hadaf</a> · <a href="/contact">Contact</a></p></section>`;
+    const ssr = `<section class="wrap page ssr-seo"><h1>Arabian Thobe &amp; Premium Jubba in Bangladesh — Al Hadaf</h1><p>আল হাদাফ প্রিমিয়াম জুব্বা। Arabian thobe and jubba price in Bangladesh: ready-made jubba from BDT 1,800 (regular BDT 2,100), dhubi jubba BDT 2,100, cash on delivery all over Bangladesh. Sizes XS/50/20 to 2XL/56/25. <a href="/custom">Custom-size jubba</a> made to your measurements from BDT 2,100.</p><div class="grid">${prods.results.map(ssrCard).join('')}</div><p><a href="/c/thobe">Shop all jubba</a> · <a href="/custom">Custom size</a> · <a href="/size-guide">Size guide</a> · <a href="/about">About Al Hadaf</a> · <a href="/contact">Contact</a></p></section>`;
     return applyHead(page, { title, desc, canonical: origin + '/', image: origin + '/logo-light.png', ld, ssr });
   }
   if (path === '/robots.txt') return new Response(`User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /admin.html\nDisallow: /api/\nSitemap: ${origin}/sitemap.xml\n`, { headers: { 'content-type': 'text/plain', 'cache-control': 'public, max-age=3600' } });
@@ -2054,7 +2054,7 @@ async function seoPage(req, env, url) {
         env.DB.prepare('SELECT code, color_en, price, compare_price, images FROM products WHERE active = 1 AND code != ? ORDER BY sort, id').bind(p.code).all()
       ]);
       const inStock = sizes.results.some(z => z.stock > 0);
-      const sizeTxt = sizes.results.length ? ` Sizes ${sizes.results.map(z => z.label).join(', ')}.` : '';
+      const sizeTxt = sizes.results.length ? ` Sizes ${sizes.results[0].label} to ${sizes.results[sizes.results.length - 1].label}.` : '';
       desc = `Buy ${colour ? colour + ' ' : ''}Arabian jubba (thobe) in Bangladesh for BDT ${p.price}${p.compare_price && p.compare_price > p.price ? ` (regular BDT ${p.compare_price})` : ''}. Cash on delivery nationwide.${sizeTxt}`.slice(0, 160);
       type = 'product';
       const product = { '@type': 'Product', name: `${colour ? colour + ' ' : ''}Arabian Jubba`, alternateName: p.name_en, sku: p.code, mpn: p.code,
@@ -2093,15 +2093,15 @@ async function seoPage(req, env, url) {
       ssr = `<section class="wrap page ssr-seo"><h1>Page not found</h1><p>Shop premium Arabian jubba and thobe at Al Hadaf, from BDT 1,800 with cash on delivery all over Bangladesh.</p><p><a href="/c/thobe">See all Arabian jubba</a> · <a href="/">Al Hadaf home</a></p></section>`; }
     else if (c.slug === 'thobe') {
       const agg = await env.DB.prepare('SELECT MIN(price) AS lo, COUNT(*) AS n FROM products WHERE active = 1 AND category_id = ?').bind(c.id).first();
-      title = 'Arabian Jubba & Thobe Collection in Bangladesh | Al Hadaf';
-      desc = `Shop Arabian jubba and thobe in Bangladesh${agg.lo ? ` from BDT ${agg.lo}` : ''}. Ready-made and custom-size jubba with cash on delivery all over Bangladesh.`;
+      title = 'Arabian Thobe & Jubba Price in Bangladesh | Al Hadaf Collection';
+      desc = `Arabian thobe and jubba price in Bangladesh${agg.lo ? ` from BDT ${agg.lo}` : ''} at Al Hadaf. Premium ready-made, dhubi and custom-size jubba, cash on delivery nationwide.`;
       const prods = await env.DB.prepare('SELECT code, color_en, price, compare_price, images FROM products WHERE active = 1 AND category_id = ? ORDER BY sort, id').bind(c.id).all();
       ld = { '@context': 'https://schema.org', '@type': 'ItemList', name: 'Arabian Jubba & Thobe Collection',
         itemListElement: prods.results.map((p, i) => ({ '@type': 'ListItem', position: i + 1,
           item: { '@type': 'Product', name: `${p.color_en ? p.color_en + ' ' : ''}Arabian Jubba`, sku: p.code, url: `${origin}/p/${p.code}`,
             image: imgs(p.images)[0] ? origin + '/img/' + imgs(p.images)[0] : origin + '/logo-light.png',
             offers: { '@type': 'Offer', price: p.price, priceCurrency: 'BDT', url: `${origin}/p/${p.code}` } } })) };
-      ssr = `<section class="wrap page ssr-seo"><h1>Arabian Jubba &amp; Thobe Collection in Bangladesh</h1><p>${xmlEsc(desc)} Ready-made jubba in sizes XS/52 to 2XL/62, checked by hand before dispatch from Gazipur.</p><div class="grid">${prods.results.map(ssrCard).join('')}</div><p><a href="/custom">Custom-size jubba</a> · <a href="/size-guide">Size guide</a> · <a href="/">Al Hadaf home</a></p></section>`;
+      ssr = `<section class="wrap page ssr-seo"><h1>Arabian Thobe &amp; Jubba Price in Bangladesh</h1><p>${xmlEsc(desc)} Ready-made jubba in sizes XS/50/20 to 2XL/56/25, checked by hand before dispatch from Gazipur. Micro jubba BDT 1,800, dhubi jubba BDT 2,100, custom-size jubba BDT 2,100.</p><h2>Jubba price in Bangladesh — common questions</h2><p><strong>How much is an Arabian thobe in Bangladesh?</strong> At Al Hadaf, ready-made Arabian jubba starts at BDT 1,800 (regular BDT 2,100) with cash on delivery.</p><p><strong>Do you make custom-size jubba?</strong> Yes, made to your measurements for BDT 2,100. See the <a href="/size-guide">size guide</a> or order <a href="/custom">custom size</a>.</p><div class="grid">${prods.results.map(ssrCard).join('')}</div><p><a href="/custom">Custom-size jubba</a> · <a href="/size-guide">Size guide</a> · <a href="/">Al Hadaf home</a></p></section>`;
     } else { title = `${c.name_en} | Al Hadaf Bangladesh`; desc = `Shop ${c.name_en.toLowerCase()} at Al Hadaf. Cash on delivery all over Bangladesh.`;
       ssr = `<section class="wrap page ssr-seo"><h1>${xmlEsc(c.name_en)} — Al Hadaf Bangladesh</h1><p>${xmlEsc(desc)}</p><p><a href="/c/thobe">Shop Arabian jubba</a> · <a href="/">Al Hadaf home</a></p></section>`; }
   }

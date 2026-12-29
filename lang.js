@@ -55,8 +55,8 @@ const STR = {
       'size-guide': 'Size guide', shipping: 'Shipping policy', exchange: 'Exchange and refund',
       privacy: 'Privacy policy', about: 'About', contact: 'Contact'
     },
-    sizeIntro: 'Our thobe sizes are based on length in inches (measured from shoulder to hem) and garment chest. Designed in a comfortable Relaxed Arabian Fit. Find your height and weight below to pick your ideal size. Custom size (made to measure) is BDT 2,100.',
-    sizeCols: ['Size', 'Length', 'Chest (garment)', 'Collar', 'Sleeve', 'Your height', 'Approx. weight'],
+    sizeIntro: 'Our size name shows length and half chest in inches. For example, M/54/22 means 54 inch length and 22 inch half chest (44 inch full garment chest). Custom size (made to measure) is BDT 2,100.',
+    sizeCols: ['Size', 'Length', 'Half chest', 'Chest (garment)'],
     sizeNotes: '<h2>Important sizing notes</h2><ul><li><strong>Garment chest:</strong> chest measurements are the actual garment (full round), not your body size. For a comfortable Arabian fit, choose a size about 4" larger than your body chest.</li><li><strong>Ankle-length fit:</strong> if you prefer your jubba strictly above the ankles, consider sizing down in length or ordering Custom Size (made to measure, BDT 2,100).</li><li><strong>Need 50" length?</strong> For height 5\'0"–5\'2", 50-inch length is custom-made (made to measure, BDT 2,100).</li><li><strong>Between sizes?</strong> If you have a broader build or prefer a looser drape, choose the larger size.</li></ul>',
     pageText: {
       shipping: '<p>We deliver all over Bangladesh through trusted courier partners. Orders inside Dhaka usually arrive in 1–2 days, and outside Dhaka in 2–4 days.</p><p>After you order, we call to confirm before dispatch. Delivery charge is shown at checkout.</p>',
@@ -121,8 +121,8 @@ const STR = {
       'size-guide': 'সাইজ গাইড', shipping: 'ডেলিভারি নীতি', exchange: 'এক্সচেঞ্জ ও রিফান্ড',
       privacy: 'গোপনীয়তা নীতি', about: 'আমাদের কথা', contact: 'যোগাযোগ'
     },
-    sizeIntro: 'আমাদের জুব্বার সাইজ মানে লম্বা (ইঞ্চি, কাঁধ থেকে নিচ পর্যন্ত) ও জুব্বার বুকের মাপ। আরামদায়ক Relaxed Arabian Fit। নিচে উচ্চতা ও ওজন মিলিয়ে সাইজ বেছে নিন। কাস্টম সাইজ (নিজের মাপে) ২,১০০ টাকা।',
-    sizeCols: ['সাইজ', 'লম্বা', 'বুক (জুব্বা)', 'কলার', 'হাতা', 'আপনার উচ্চতা', 'আনুমানিক ওজন'],
+    sizeIntro: 'সাইজের নামে লম্বা ও অর্ধেক বুকের মাপ ইঞ্চিতে দেওয়া আছে। যেমন M/54/22 মানে লম্বা ৫৪ ইঞ্চি, অর্ধেক বুক ২২ ইঞ্চি (জুব্বার পুরো বুক ৪৪ ইঞ্চি)। কাস্টম সাইজ (নিজের মাপে) ২,১০০ টাকা।',
+    sizeCols: ['সাইজ', 'লম্বা', 'অর্ধেক বুক', 'বুক (জুব্বা)'],
     sizeNotes: '<h2>জরুরি নোট</h2><ul><li><strong>জুব্বার বুক:</strong> বুকের মাপ জুব্বার আসল মাপ (পুরো ঘের), শরীরের মাপ নয়। আরামদায়ক ফিটের জন্য শরীরের বুকের চেয়ে প্রায় ৪ ইঞ্চি বড় সাইজ নিন।</li><li><strong>টাখনুর উপরে:</strong> জুব্বা টাখনুর উপরে পরতে চাইলে লম্বায় এক সাইজ ছোট নিন, অথবা কাস্টম সাইজ (নিজের মাপে, ২,১০০ টাকা) অর্ডার করুন।</li><li><strong>৫০ ইঞ্চি লম্বা লাগবে?</strong> উচ্চতা ৫\'০"–৫\'২" হলে ৫০ ইঞ্চি লম্বা কাস্টম বানাতে হবে (নিজের মাপে, ২,১০০ টাকা)।</li><li><strong>দুই সাইজের মাঝামাঝি?</strong> শরীর ভারী হলে বা ঢিলেঢালা পছন্দ হলে বড় সাইজটা নিন।</li></ul>',
     pageText: {
       shipping: '<p>বিশ্বস্ত কুরিয়ারের মাধ্যমে সারা বাংলাদেশে ডেলিভারি দিই। ঢাকার ভেতরে সাধারণত ১–২ দিনে, ঢাকার বাইরে ২–৪ দিনে পৌঁছায়।</p><p>অর্ডারের পর পাঠানোর আগে আমরা ফোন করে কনফার্ম করি। ডেলিভারি চার্জ চেকআউটে দেখানো হয়।</p>',
@@ -136,12 +136,18 @@ const STR = {
 
 // ===== সাইজ গাইড টেবিল — নিজের মাপ দিয়ে বদলে নিন =====
 const SIZE_CHART = [
-  ['XS/52', '52"', '40"', '15.5"', '23"', '5\'3" – 5\'4"', '53–62 kg'],
-  ['S/54', '54"', '42"', '16"', '24"', '5\'5" – 5\'6"', '62–72 kg'],
-  ['M/56', '56"', '44"', '16.5"', '25"', '5\'7" – 5\'8"', '72–82 kg'],
-  ['L/58', '58"', '46"', '17"', '25.5"', '5\'9" – 5\'10"', '82–92 kg'],
-  ['XL/60', '60"', '48"', '17.5"', '26"', '5\'11" – 6\'0"', '92–102 kg'],
-  ['2XL/62', '62"', '50"', '18"', '26.5"', '6\'1" – 6\'2"', '102–112 kg']
+  ['XS/50/20', '50\"', '20\"', '40\"'],
+  ['S/52/21', '52\"', '21\"', '42\"'],
+  ['M/52/22', '52\"', '22\"', '44\"'],
+  ['L/54/23', '54\"', '23\"', '46\"'],
+  ['XL/54/24', '54\"', '24\"', '48\"'],
+  ['2XL/54/25', '54\"', '25\"', '50\"'],
+  ['XS/52/20', '52\"', '20\"', '40\"'],
+  ['S/54/21', '54\"', '21\"', '42\"'],
+  ['M/54/22', '54\"', '22\"', '44\"'],
+  ['L/54/24', '54\"', '24\"', '48\"'],
+  ['XL/56/24', '56\"', '24\"', '48\"'],
+  ['2XL/56/25', '56\"', '25\"', '50\"']
 ];
 
 // ===== v4: নতুন ফিচারের লেখা (নিজের মাপে জুব্বা, গ্যালারি, চ্যাট, অর্ডার ট্র্যাক) =====

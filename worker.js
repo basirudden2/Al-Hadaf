@@ -1956,8 +1956,8 @@ const SEO_PAGES = {
     desc: 'Al Hadaf delivers jubba all over Bangladesh: 1–2 days inside Dhaka, 2–4 days outside Dhaka. Cash on delivery, delivery charge shown at checkout.',
     h1: 'Shipping policy', body: 'We deliver all over Bangladesh through trusted courier partners. Orders inside Dhaka usually arrive in 1–2 days, and outside Dhaka in 2–4 days. After you order, we call to confirm before dispatch. Delivery charge is shown at checkout.' },
   '/size-guide': { title: 'Jubba Size Guide | Al Hadaf Bangladesh',
-    desc: 'Al Hadaf jubba size guide: XS/52 to 2XL/62, length and garment chest in inches, height and weight chart. 50-inch custom size BDT 2,100.',
-    h1: 'Jubba size guide', body: 'Ready sizes: XS/52 (5ft3-5ft4, 53-62kg), S/54 (5ft5-5ft6, 62-72kg), M/56 (5ft7-5ft8, 72-82kg), L/58 (5ft9-5ft10, 82-92kg), XL/60 (5ft11-6ft0, 92-102kg), 2XL/62 (6ft1-6ft2, 102-112kg). Need 50-inch length for height 5ft0-5ft2? That is custom-made, BDT 2,100. Chest is garment chest; choose about 4 inches larger than body chest. Between sizes, choose the larger one.' }
+    desc: 'Al Hadaf jubba size guide: XS/50/20 to 2XL/56/25, length and half chest in inches. Custom size BDT 2,100.',
+    h1: 'Jubba size guide', body: 'Ready sizes: XS/50/20, S/52/21, M/52/22, L/54/23, XL/54/24, 2XL/54/25, XS/52/20, S/54/21, M/54/22, L/54/24, XL/56/24, 2XL/56/25. The size name shows length and half chest in inches; for example M/54/22 means 54 inch length and 44 inch full garment chest. Custom size BDT 2,100. Between sizes, choose the larger one.' }
 };
 // app.js asset hubuhu, sudhu ekta poriborton: server-rendered content (.ssr-seo) thakle
 // /api/store load na howa porjonto skeleton diye muche felbe na — Googlebot rendered
